@@ -1,0 +1,5 @@
+﻿__pycache__/
+*.pyc
+backend/synlo.db
+backend/uploads/*
+!backend/uploads/.gitkeep

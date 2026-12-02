@@ -1,0 +1,95 @@
+﻿<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <title>Synlo — Private Space</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="synlo-app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark"></span>
+        <div class="brand-copy">
+          <h1>Synlo</h1>
+          <span class="brand-sub">Private Room</span>
+        </div>
+      </div>
+      <button id="themeToggle" class="theme-btn" title="Switch Theme" aria-label="Switch Theme">
+        <span id="themeLabel">Light</span>
+      </button>
+    </header>
+
+    <main id="lobbyView" class="lobby">
+      <div class="lobby-card">
+        <div class="lobby-head">
+          <span class="eyebrow">Invite-Only Access</span>
+          <h2>Enter a Private Room</h2>
+          <p>Set your display name, generate a new room code, or join with a friend's invite.</p>
+        </div>
+
+        <label class="input-group">
+          <span>Display Name</span>
+          <input id="aliasInput" type="text" maxlength="24" placeholder="Enter your name" />
+        </label>
+
+        <button id="createRoomBtn" class="btn btn-gold full">Create New Room</button>
+
+        <div class="rule"><span>or join with code</span></div>
+
+        <div class="join-box">
+          <input id="roomCodeInput" type="text" maxlength="9" placeholder="XXXX-XXXX" />
+          <button id="joinRoomBtn" class="btn btn-ghost">Join</button>
+        </div>
+
+        <p id="lobbyError" class="error-msg"></p>
+      </div>
+    </main>
+
+    <section id="chatView" class="chat hidden">
+      <div class="room-header">
+        <div class="room-left">
+          <div class="room-code-badge">
+            <span id="activeRoomCode">----</span>
+            <button id="copyCodeBtn" class="chip-btn">Copy</button>
+          </div>
+          <div class="presence-row">
+            <span class="pulse-dot"></span>
+            <span id="onlineStatus">Connecting...</span>
+          </div>
+        </div>
+        <button id="leaveRoomBtn" class="chip-btn danger">Leave</button>
+      </div>
+
+      <div id="messagesList" class="messages-area"></div>
+
+      <div id="typingIndicator" class="typing-row"></div>
+
+      <div id="imagePreviewBar" class="attachment-preview hidden">
+        <div class="preview-left">
+          <img id="imagePreviewImg" alt="Selected image" />
+          <span>Ready to send</span>
+        </div>
+        <button id="cancelImageBtn" class="chip-btn danger">Remove</button>
+      </div>
+
+      <form id="messageForm" class="composer-bar">
+        <label class="icon-trigger" title="Attach Image">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/>
+          </svg>
+          <input id="imageInput" type="file" accept="image/*" hidden />
+        </label>
+        <input id="messageInput" type="text" placeholder="Write a message..." autocomplete="off" />
+        <button type="submit" class="btn btn-gold send-btn">Send</button>
+      </form>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
