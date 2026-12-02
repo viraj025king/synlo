@@ -13,7 +13,6 @@
 
 localStorage.setItem("synlo_user_id", state.userId);
 
-// DOM Elements
 const lobbyView = document.getElementById("lobbyView");
 const chatView = document.getElementById("chatView");
 const displayNameInput = document.getElementById("displayNameInput");
@@ -44,7 +43,6 @@ const removeImageBtn = document.getElementById("removeImageBtn");
 const messageInput = document.getElementById("messageInput");
 const sendBtn = document.getElementById("sendBtn");
 
-// Initialize Theme & Saved Name
 function applyTheme(theme) {
   state.theme = theme;
   document.documentElement.setAttribute("data-theme", theme);
@@ -59,29 +57,32 @@ document.getElementById("themeToggleChat").onclick = () =>
 
 displayNameInput.value = state.userName;
 
-// Toast Helper
+// Auto-format invite code with hyphen (XXXX-XXXX)
+inviteCodeInput.addEventListener("input", () => {
+  const raw = inviteCodeInput.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
+  inviteCodeInput.value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+});
+
 let toastTimer;
 function showToast(msg) {
   const toast = document.getElementById("toast");
   toast.textContent = msg;
   toast.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 2400);
 }
 
-// Lightbox
 function openLightbox(src) {
   const lb = document.getElementById("lightbox");
   document.getElementById("lightboxImg").src = src;
   lb.classList.remove("hidden");
 }
 window.closeLightbox = function (e) {
-  if (e.target.id === "lightbox" || e.target.classList.contains("lightbox-close")) {
+  if (e.target.id === "lightbox" || e.target.closest(".lightbox-close")) {
     document.getElementById("lightbox").classList.add("hidden");
   }
 };
 
-// Recent Rooms History
 function getRecentRooms() {
   try {
     return JSON.parse(localStorage.getItem("synlo_recent_rooms") || "[]");
@@ -135,7 +136,6 @@ function ensureDisplayName() {
   return name;
 }
 
-// Create Room
 createRoomBtn.onclick = async () => {
   const name = ensureDisplayName();
   if (!name) return;
@@ -145,10 +145,10 @@ createRoomBtn.onclick = async () => {
     const res = await fetch("/api/rooms", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ room_name: roomNameInput.value.trim() || "Private Space" }),
+      body: JSON.stringify({ room_name: roomNameInput.value.trim() || "Private Room" }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Failed to create room");
+    if (!res.ok) throw new Error(data.detail || "Could not create room");
     enterRoom(data.room, []);
   } catch (err) {
     showToast(err.message);
@@ -157,7 +157,6 @@ createRoomBtn.onclick = async () => {
   }
 };
 
-// Join Room
 async function joinRoomByCode(rawCode) {
   const name = ensureDisplayName();
   if (!name) return;
@@ -191,7 +190,6 @@ inviteCodeInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") joinRoomByCode();
 });
 
-// Enter Room & Connect WebSocket
 function enterRoom(room, initialMessages) {
   state.room = room;
   state.lastRenderedSender = null;
@@ -210,9 +208,7 @@ function enterRoom(room, initialMessages) {
 }
 
 function connectWebSocket(code) {
-  if (state.ws) {
-    state.ws.close();
-  }
+  if (state.ws) state.ws.close();
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const url = `${proto}//${window.location.host}/ws/${encodeURIComponent(code)}?user_id=${encodeURIComponent(state.userId)}&user_name=${encodeURIComponent(state.userName)}`;
 
@@ -224,7 +220,7 @@ function connectWebSocket(code) {
 
   ws.onopen = () => {
     statusDot.classList.add("online");
-    presenceText.textContent = "Connected";
+    presenceText.textContent = "Online";
   };
 
   ws.onmessage = (event) => {
@@ -233,13 +229,13 @@ function connectWebSocket(code) {
       appendMessage(payload.message, true);
     } else if (payload.type === "presence") {
       const names = (payload.users || []).map((u) =>
-        u.user_id === state.userId ? `${u.user_name} (You)` : u.user_name
+        u.user_id === state.userId ? `${u.user_name} (you)` : u.user_name
       );
-      presenceText.textContent = `${payload.count} online · ${names.join(", ")}`;
+      presenceText.textContent = `${payload.count} active · ${names.join(", ")}`;
     } else if (payload.type === "typing") {
       if (payload.user_id !== state.userId) {
         if (payload.is_typing) {
-          typingText.textContent = `${payload.user_name} is typing...`;
+          typingText.textContent = `${payload.user_name} is typing`;
           typingIndicator.classList.remove("hidden");
         } else {
           typingIndicator.classList.add("hidden");
@@ -274,13 +270,12 @@ copyCodeBtn.onclick = async () => {
   if (!state.room) return;
   try {
     await navigator.clipboard.writeText(state.room.code);
-    showToast(`Copied invite code ${state.room.code}`);
+    showToast(`Copied ${state.room.code}`);
   } catch {
     showToast(state.room.code);
   }
 };
 
-// Render Messages
 function formatDateLabel(iso) {
   const d = new Date(iso);
   const now = new Date();
@@ -288,7 +283,7 @@ function formatDateLabel(iso) {
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function formatTime(iso) {
@@ -303,13 +298,8 @@ function renderAllMessages(messages) {
   if (!messages.length) {
     messagesContainer.innerHTML = `
       <div class="empty-state" id="emptyState">
-        <div class="empty-state-icon">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-          </svg>
-        </div>
-        <h4>Room is ready</h4>
-        <p>Share invite code <strong>${escapeHtml(state.room.code)}</strong> with your friend to start chatting.</p>
+        <h4>No messages yet</h4>
+        <p>Share code <code>${escapeHtml(state.room.code)}</code> so your friend can join this room.</p>
       </div>
     `;
     return;
@@ -358,7 +348,7 @@ function appendMessage(msg, shouldScroll = true) {
     const img = document.createElement("img");
     img.className = "msg-image";
     img.src = msg.image_data;
-    img.alt = "Shared photo";
+    img.alt = "Photo";
     img.loading = "lazy";
     img.onclick = () => openLightbox(msg.image_data);
     bubble.appendChild(img);
@@ -386,9 +376,9 @@ function appendMessage(msg, shouldScroll = true) {
 }
 
 function scrollToBottom(force = false) {
-  const distanceFromBottom =
+  const distance =
     messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight;
-  if (force || distanceFromBottom < 180) {
+  if (force || distance < 180) {
     messagesContainer.scrollTop = messagesContainer.scrollHeight;
     scrollBottomBtn.classList.add("hidden");
   } else {
@@ -397,20 +387,19 @@ function scrollToBottom(force = false) {
 }
 
 messagesContainer.addEventListener("scroll", () => {
-  const distanceFromBottom =
+  const distance =
     messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight;
-  scrollBottomBtn.classList.toggle("hidden", distanceFromBottom < 140);
+  scrollBottomBtn.classList.toggle("hidden", distance < 140);
 });
 scrollBottomBtn.onclick = () => scrollToBottom(true);
 
-// Image Compression (guarantees cross-device rendering without broken /uploads paths)
 function compressImageFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Could not read image"));
     reader.onload = (e) => {
       const img = new Image();
-      img.onerror = () => reject(new Error("Invalid image file"));
+      img.onerror = () => reject(new Error("Invalid image"));
       img.onload = () => {
         const maxDim = 1080;
         let { width, height } = img;
@@ -426,8 +415,7 @@ function compressImageFile(file) {
         const canvas = document.createElement("canvas");
         canvas.width = width;
         canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, width, height);
+        canvas.getContext("2d").drawImage(img, 0, 0, width, height);
         resolve(canvas.toDataURL("image/jpeg", 0.82));
       };
       img.src = e.target.result;
@@ -438,7 +426,7 @@ function compressImageFile(file) {
 
 async function handleSelectedImage(file) {
   if (!file || !file.type.startsWith("image/")) {
-    showToast("Please select a valid image file");
+    showToast("Select a valid image");
     return;
   }
   try {
@@ -454,12 +442,9 @@ async function handleSelectedImage(file) {
 
 attachImageBtn.onclick = () => imageFileInput.click();
 imageFileInput.onchange = (e) => {
-  if (e.target.files && e.target.files[0]) {
-    handleSelectedImage(e.target.files[0]);
-  }
+  if (e.target.files && e.target.files[0]) handleSelectedImage(e.target.files[0]);
 };
 
-// Support Ctrl+V image paste on laptop
 messageInput.addEventListener("paste", (e) => {
   const items = e.clipboardData?.items || [];
   for (const item of items) {
@@ -479,23 +464,16 @@ function clearPendingImage() {
 }
 removeImageBtn.onclick = clearPendingImage;
 
-// Send Message
 function sendMessage() {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-    showToast("Connecting to room... try again in a second");
+    showToast("Connecting...");
     return;
   }
   const content = messageInput.value.trim();
   const imageData = state.pendingImageData;
   if (!content && !imageData) return;
 
-  state.ws.send(
-    JSON.stringify({
-      type: "message",
-      content,
-      image_data: imageData,
-    })
-  );
+  state.ws.send(JSON.stringify({ type: "message", content, image_data: imageData }));
 
   messageInput.value = "";
   messageInput.style.height = "auto";
@@ -509,9 +487,7 @@ messageInput.addEventListener("input", () => {
   messageInput.style.height = "auto";
   messageInput.style.height = `${Math.min(messageInput.scrollHeight, 120)}px`;
 
-  if (!state.isTyping) {
-    sendTypingSignal(true);
-  }
+  if (!state.isTyping) sendTypingSignal(true);
   clearTimeout(state.typingTimeout);
   state.typingTimeout = setTimeout(() => sendTypingSignal(false), 1400);
 });

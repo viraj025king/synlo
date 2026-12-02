@@ -3,22 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Synlo — Private Space</title>
+  <title>Synlo</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="ambient-glow glow-1"></div>
-  <div class="ambient-glow glow-2"></div>
-
-  <!-- Toast Notification -->
+  <!-- Toast -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <!-- Full-Screen Image Lightbox -->
   <div id="lightbox" class="lightbox hidden" onclick="closeLightbox(event)">
-    <button class="lightbox-close" onclick="closeLightbox(event)" aria-label="Close image">✕</button>
+    <button class="lightbox-close" onclick="closeLightbox(event)" aria-label="Close image">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <path d="M18 6L6 18M6 6l12 12"/>
+      </svg>
+    </button>
     <img id="lightboxImg" src="" alt="Full preview" />
   </div>
 
@@ -26,95 +27,84 @@
   <main id="lobbyView" class="lobby-shell">
     <header class="lobby-topbar">
       <div class="brand">
-        <div class="brand-mark">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-            <circle cx="12" cy="12" r="3" fill="currentColor"/>
-          </svg>
-        </div>
-        <span class="brand-name">Synlo</span>
-        <span class="brand-badge">PRIVATE</span>
+        <span class="brand-dot"></span>
+        <span class="brand-name">synlo</span>
       </div>
-      <button id="themeToggleLobby" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">
-        <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="themeToggleLobby" class="icon-btn" title="Switch appearance" aria-label="Switch appearance">
+        <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
         </svg>
-        <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
         </svg>
       </button>
     </header>
 
-    <section class="lobby-card">
-      <div class="hero-copy">
-        <h1>Quiet, instant rooms for two.</h1>
-        <p>No sign-ups. No noise. Create an invite code or step into an existing space.</p>
+    <section class="lobby-panel">
+      <div class="lobby-intro">
+        <h1>Start or join a room</h1>
+        <p>Direct invite-only chat. Messages stay active for your session.</p>
       </div>
 
-      <!-- Display Name Field -->
-      <div class="field-group">
-        <label for="displayNameInput">Your Display Name</label>
-        <div class="input-wrap">
-          <span class="input-icon">@</span>
-          <input id="displayNameInput" type="text" maxlength="24" placeholder="Enter your name..." autocomplete="off" />
-        </div>
+      <!-- Display Name -->
+      <div class="field-block">
+        <label for="displayNameInput">Display name</label>
+        <input id="displayNameInput" type="text" maxlength="24" placeholder="e.g. Viraj" autocomplete="off" />
       </div>
 
-      <div class="lobby-grid">
-        <!-- Create Room Card -->
-        <div class="action-card primary-card">
-          <div class="action-header">
-            <span class="action-tag">NEW SPACE</span>
-            <h3>Create a Room</h3>
+      <div class="divider-line"></div>
+
+      <!-- Create & Join Split -->
+      <div class="lobby-actions">
+        <div class="action-block">
+          <div class="action-head">
+            <h2>New room</h2>
+            <span>Creates a shareable 8-character code</span>
           </div>
-          <input id="roomNameInput" type="text" maxlength="32" placeholder="Room title (optional)" autocomplete="off" />
-          <button id="createRoomBtn" class="btn btn-primary">
-            <span>Generate Invite Code</span>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-              <path d="M5 12h14M13 5l7 7-7 7"/>
-            </svg>
-          </button>
+          <div class="inline-form">
+            <input id="roomNameInput" type="text" maxlength="32" placeholder="Room name (optional)" autocomplete="off" />
+            <button id="createRoomBtn" class="btn btn-primary">Create</button>
+          </div>
         </div>
 
-        <!-- Join Room Card -->
-        <div class="action-card">
-          <div class="action-header">
-            <span class="action-tag neutral">INVITE CODE</span>
-            <h3>Join a Room</h3>
+        <div class="action-block">
+          <div class="action-head">
+            <h2>Have a code?</h2>
+            <span>Enter an invite code to step inside</span>
           </div>
-          <input id="inviteCodeInput" class="mono-input" type="text" maxlength="9" placeholder="XXXX-XXXX" autocomplete="off" />
-          <button id="joinRoomBtn" class="btn btn-secondary">
-            <span>Enter Room</span>
-          </button>
+          <div class="inline-form">
+            <input id="inviteCodeInput" class="mono-input" type="text" maxlength="9" placeholder="XXXX-XXXX" autocomplete="off" />
+            <button id="joinRoomBtn" class="btn btn-secondary">Join</button>
+          </div>
         </div>
       </div>
 
       <!-- Recent Rooms -->
       <div id="recentSection" class="recent-section hidden">
         <div class="recent-header">
-          <span>Recent Spaces</span>
-          <button id="clearRecentBtn" class="text-btn">Clear</button>
+          <span>Recent</span>
+          <button id="clearRecentBtn" class="text-btn">Clear history</button>
         </div>
         <div id="recentList" class="recent-list"></div>
       </div>
     </section>
   </main>
 
-  <!-- CHAT ROOM VIEW -->
+  <!-- CHAT VIEW -->
   <section id="chatView" class="chat-shell hidden">
     <header class="chat-header">
       <div class="chat-header-left">
-        <button id="leaveRoomBtn" class="icon-btn" title="Back to Lobby" aria-label="Back to Lobby">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M19 12H5M12 19l-7-7 7-7"/>
+        <button id="leaveRoomBtn" class="icon-btn" title="Leave room" aria-label="Leave room">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+            <path d="M15 18l-6-6 6-6"/>
           </svg>
         </button>
         <div class="room-meta">
           <div class="room-title-row">
-            <h2 id="activeRoomName">Private Space</h2>
-            <button id="copyCodeBtn" class="code-pill" title="Click to copy invite code">
+            <h2 id="activeRoomName">Room</h2>
+            <button id="copyCodeBtn" class="code-pill" title="Copy invite code">
               <span id="activeRoomCode">XXXX-XXXX</span>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
               </svg>
             </button>
@@ -127,11 +117,11 @@
       </div>
 
       <div class="chat-header-right">
-        <button id="themeToggleChat" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">
-          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="themeToggleChat" class="icon-btn" title="Switch appearance" aria-label="Switch appearance">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
           </svg>
-          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
         </button>
@@ -141,45 +131,47 @@
     <!-- Message Feed -->
     <div id="messagesContainer" class="messages-feed"></div>
 
-    <!-- Scroll to bottom floating pill -->
+    <!-- Scroll Bottom Pill -->
     <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" aria-label="Scroll to latest">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-        <path d="M12 5v14M19 12l-7 7-7-7"/>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <path d="M6 9l6 6 6-6"/>
       </svg>
     </button>
 
-    <!-- Typing Bar -->
+    <!-- Typing Indicator -->
     <div id="typingIndicator" class="typing-bar hidden">
-      <div class="typing-dots"><span></span><span></span><span></span></div>
-      <span id="typingText">Someone is typing...</span>
+      <span class="typing-dots"><i></i><i></i><i></i></span>
+      <span id="typingText">typing...</span>
     </div>
 
-    <!-- Composer Area -->
+    <!-- Composer -->
     <footer class="composer-wrap">
-      <!-- Pending Image Preview -->
       <div id="imagePreviewBar" class="image-preview-bar hidden">
         <div class="preview-thumb-wrap">
-          <img id="imagePreviewImg" src="" alt="Selected attachment" />
-          <button id="removeImageBtn" class="remove-img-btn" title="Remove image" aria-label="Remove image">✕</button>
+          <img id="imagePreviewImg" src="" alt="Attachment preview" />
+          <button id="removeImageBtn" class="remove-img-btn" title="Remove" aria-label="Remove">✕</button>
         </div>
-        <span class="preview-label">Ready to send image</span>
+        <div class="preview-info">
+          <span class="preview-title">Photo attached</span>
+          <span class="preview-sub">Add a caption or press send</span>
+        </div>
       </div>
 
       <div class="composer-box">
         <input id="imageFileInput" type="file" accept="image/*" class="hidden" />
-        <button id="attachImageBtn" class="attach-btn" title="Attach image" aria-label="Attach image">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="attachImageBtn" class="attach-btn" title="Send photo" aria-label="Send photo">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
             <rect x="3" y="3" width="18" height="18" rx="4"/>
             <circle cx="8.5" cy="8.5" r="1.5"/>
             <path d="M21 15l-5-5L5 21"/>
           </svg>
         </button>
 
-        <textarea id="messageInput" rows="1" placeholder="Write a message..." maxlength="4000"></textarea>
+        <textarea id="messageInput" rows="1" placeholder="Message..." maxlength="4000"></textarea>
 
-        <button id="sendBtn" class="send-btn" title="Send" aria-label="Send">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+        <button id="sendBtn" class="send-btn" title="Send message" aria-label="Send message">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 19V5M5 12l7-7 7 7"/>
           </svg>
         </button>
       </div>
