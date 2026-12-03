@@ -15,7 +15,7 @@ import database as db
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR.parent / "web"
 
-app = FastAPI(title="Synlo", version="4.1.0")
+app = FastAPI(title="Synlo", version="4.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -44,6 +44,11 @@ class LoginRequest(BaseModel):
 
 class AddFriendRequest(BaseModel):
     username: str
+
+
+class UnseenActionRequest(BaseModel):
+    sender_id: str
+    action: str  # "save" | "dismiss" | "block"
 
 
 class AnonymousRoomRequest(BaseModel):
@@ -117,7 +122,7 @@ def register(req: RegisterRequest):
     res, err = db.create_user(req.username, req.password, req.display_name)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    return {"token": res["token"], "user": res["user"], "friends": []}
+    return {"token": res["token"], "user": res["user"], "friends": [], "unseen": []}
 
 
 @app.post("/api/auth/login")
@@ -125,13 +130,23 @@ def login(req: LoginRequest):
     res, err = db.login_user(req.username, req.password)
     if err:
         raise HTTPException(status_code=401, detail=err)
-    return {"token": res["token"], "user": res["user"], "friends": db.get_friends(res["user"]["id"])}
+    uid = res["user"]["id"]
+    return {
+        "token": res["token"],
+        "user": res["user"],
+        "friends": db.get_friends(uid),
+        "unseen": db.get_unseen_requests(uid),
+    }
 
 
 @app.get("/api/auth/me")
 def me(authorization: Optional[str] = Header(default=None)):
     user = _require_user(authorization)
-    return {"user": user, "friends": db.get_friends(user["id"])}
+    return {
+        "user": user,
+        "friends": db.get_friends(user["id"]),
+        "unseen": db.get_unseen_requests(user["id"]),
+    }
 
 
 @app.post("/api/auth/logout")
@@ -148,7 +163,24 @@ def add_friend(req: AddFriendRequest, authorization: Optional[str] = Header(defa
     friend, err = db.add_friend_chat(user["id"], req.username)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    return {"friend": friend, "friends": db.get_friends(user["id"])}
+    return {
+        "friend": friend,
+        "friends": db.get_friends(user["id"]),
+        "unseen": db.get_unseen_requests(user["id"]),
+    }
+
+
+@app.post("/api/unseen/action")
+def unseen_action(req: UnseenActionRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    data, err = db.handle_unseen_action(user["id"], req.sender_id, req.action.strip().lower())
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {
+        "result": data,
+        "friends": db.get_friends(user["id"]),
+        "unseen": db.get_unseen_requests(user["id"]),
+    }
 
 
 @app.get("/api/chats/{room_code}/messages")
@@ -195,6 +227,10 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                     continue
                 if len(image_data) > 4_500_000:
                     continue
+
+                if user and code.startswith("DM-"):
+                    db.record_unseen_if_needed(client_id, code)
+
                 saved = db.save_message(code, client_id, sender_name, content, image_data)
                 await manager.broadcast(code, {"type": "message", "message": saved})
 

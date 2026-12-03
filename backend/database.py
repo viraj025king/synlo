@@ -41,6 +41,11 @@ def _sql(query: str) -> str:
     return query.replace("?", "%s") if USE_PG else query
 
 
+def _dm_code_for_pair(user_a: str, user_b: str) -> str:
+    pair = sorted([user_a, user_b])
+    return "DM-" + hashlib.sha256(f"{pair[0]}:{pair[1]}".encode()).hexdigest()[:8].upper()
+
+
 class _DB:
     def __init__(self):
         if USE_PG:
@@ -93,6 +98,24 @@ def init_db():
             dm_room_code TEXT NOT NULL,
             created_at TEXT NOT NULL,
             PRIMARY KEY (user_id, friend_user_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS unseen_requests (
+            recipient_id TEXT NOT NULL,
+            sender_id TEXT NOT NULL,
+            dm_room_code TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (recipient_id, sender_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS blocked_users (
+            user_id TEXT NOT NULL,
+            blocked_user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, blocked_user_id)
         )
     """)
     conn.execute("""
@@ -240,6 +263,28 @@ def ensure_room(code: str, name: str, is_anonymous: bool = False, created_by: st
     return dict(row)
 
 
+def is_blocked(user_id: str, other_user_id: str) -> bool:
+    conn = _DB()
+    conn.execute(
+        "SELECT 1 FROM blocked_users WHERE (user_id = ? AND blocked_user_id = ?) OR (user_id = ? AND blocked_user_id = ?)",
+        (user_id, other_user_id, other_user_id, user_id),
+    )
+    row = conn.cur.fetchone()
+    conn.close()
+    return bool(row)
+
+
+def is_saved_friend(user_id: str, other_user_id: str) -> bool:
+    conn = _DB()
+    conn.execute(
+        "SELECT 1 FROM friends WHERE user_id = ? AND friend_user_id = ?",
+        (user_id, other_user_id),
+    )
+    row = conn.cur.fetchone()
+    conn.close()
+    return bool(row)
+
+
 def add_friend_chat(user_id: str, friend_username: str):
     clean_friend = friend_username.strip().lower().lstrip("@")
     if not clean_friend:
@@ -255,8 +300,15 @@ def add_friend_chat(user_id: str, friend_username: str):
         conn.close()
         return None, "You cannot add yourself as a friend."
 
-    pair = sorted([user_id, friend["id"]])
-    dm_code = "DM-" + hashlib.sha256(f"{pair[0]}:{pair[1]}".encode()).hexdigest()[:8].upper()
+    conn.execute(
+        "SELECT 1 FROM blocked_users WHERE user_id = ? AND blocked_user_id = ?",
+        (user_id, friend["id"]),
+    )
+    if conn.cur.fetchone():
+        conn.close()
+        return None, f"You blocked @{clean_friend}. Unblock first to save as friend."
+
+    dm_code = _dm_code_for_pair(user_id, friend["id"])
     now = _now_iso()
 
     if USE_PG:
@@ -270,11 +322,15 @@ def add_friend_chat(user_id: str, friend_username: str):
         )
         conn.execute(
             """
-            INSERT INTO friends (user_id, friend_user_id, dm_room_code, created_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT (user_id, friend_user_id) DO NOTHING
+            INSERT INTO unseen_requests (recipient_id, sender_id, dm_room_code, status, updated_at)
+            VALUES (?, ?, ?, 'pending', ?)
+            ON CONFLICT (recipient_id, sender_id) DO NOTHING
             """,
             (friend["id"], user_id, dm_code, now),
+        )
+        conn.execute(
+            "DELETE FROM unseen_requests WHERE recipient_id = ? AND sender_id = ?",
+            (user_id, friend["id"]),
         )
     else:
         conn.execute(
@@ -282,8 +338,12 @@ def add_friend_chat(user_id: str, friend_username: str):
             (user_id, friend["id"], dm_code, now),
         )
         conn.execute(
-            "INSERT OR IGNORE INTO friends (user_id, friend_user_id, dm_room_code, created_at) VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO unseen_requests (recipient_id, sender_id, dm_room_code, status, updated_at) VALUES (?, ?, ?, 'pending', ?)",
             (friend["id"], user_id, dm_code, now),
+        )
+        conn.execute(
+            "DELETE FROM unseen_requests WHERE recipient_id = ? AND sender_id = ?",
+            (user_id, friend["id"]),
         )
     conn.commit()
     conn.close()
@@ -312,6 +372,171 @@ def get_friends(user_id: str):
     rows = conn.cur.fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def record_unseen_if_needed(sender_id: str, dm_room_code: str):
+    if not dm_room_code.upper().startswith("DM-"):
+        return
+    conn = _DB()
+    conn.execute("SELECT user_id, friend_user_id FROM friends WHERE dm_room_code = ?", (dm_room_code.upper(),))
+    pairs = conn.cur.fetchall()
+    if not pairs:
+        conn.close()
+        return
+
+    recipient_ids = {p["user_id"] for p in pairs if p["user_id"] != sender_id} | {
+        p["friend_user_id"] for p in pairs if p["friend_user_id"] != sender_id
+    }
+    now = _now_iso()
+    for rec_id in recipient_ids:
+        conn.execute(
+            "SELECT 1 FROM blocked_users WHERE user_id = ? AND blocked_user_id = ?",
+            (rec_id, sender_id),
+        )
+        if conn.cur.fetchone():
+            continue
+        conn.execute(
+            "SELECT 1 FROM friends WHERE user_id = ? AND friend_user_id = ?",
+            (rec_id, sender_id),
+        )
+        if conn.cur.fetchone():
+            continue
+        conn.execute(
+            "SELECT status FROM unseen_requests WHERE recipient_id = ? AND sender_id = ?",
+            (rec_id, sender_id),
+        )
+        existing = conn.cur.fetchone()
+        if not existing:
+            if USE_PG:
+                conn.execute(
+                    """
+                    INSERT INTO unseen_requests (recipient_id, sender_id, dm_room_code, status, updated_at)
+                    VALUES (?, ?, ?, 'pending', ?)
+                    ON CONFLICT (recipient_id, sender_id) DO NOTHING
+                    """,
+                    (rec_id, sender_id, dm_room_code.upper(), now),
+                )
+            else:
+                conn.execute(
+                    "INSERT OR IGNORE INTO unseen_requests (recipient_id, sender_id, dm_room_code, status, updated_at) VALUES (?, ?, ?, 'pending', ?)",
+                    (rec_id, sender_id, dm_room_code.upper(), now),
+                )
+        elif existing["status"] == "dismissed":
+            conn.execute(
+                "UPDATE unseen_requests SET status = 'pending', updated_at = ? WHERE recipient_id = ? AND sender_id = ?",
+                (now, rec_id, sender_id),
+            )
+    conn.commit()
+    conn.close()
+
+
+def get_unseen_requests(user_id: str):
+    conn = _DB()
+    conn.execute(
+        """
+        SELECT r.sender_id, r.dm_room_code, r.updated_at, u.username, u.display_name,
+               (
+                   SELECT m.content FROM messages m
+                   WHERE m.room_code = r.dm_room_code
+                   ORDER BY m.id DESC LIMIT 1
+               ) AS last_message
+        FROM unseen_requests r
+        JOIN users u ON u.id = r.sender_id
+        WHERE r.recipient_id = ?
+          AND r.status = 'pending'
+          AND NOT EXISTS (
+              SELECT 1 FROM friends f WHERE f.user_id = ? AND f.friend_user_id = r.sender_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM blocked_users b WHERE b.user_id = ? AND b.blocked_user_id = r.sender_id
+          )
+        ORDER BY r.updated_at DESC
+        """,
+        (user_id, user_id, user_id),
+    )
+    rows = conn.cur.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def handle_unseen_action(user_id: str, sender_id: str, action: str):
+    conn = _DB()
+    conn.execute("SELECT id, username, display_name FROM users WHERE id = ?", (sender_id,))
+    sender = conn.cur.fetchone()
+    if not sender:
+        conn.close()
+        return None, "User not found."
+
+    now = _now_iso()
+    dm_code = _dm_code_for_pair(user_id, sender_id)
+
+    if action == "save":
+        if USE_PG:
+            conn.execute(
+                """
+                INSERT INTO friends (user_id, friend_user_id, dm_room_code, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (user_id, friend_user_id) DO NOTHING
+                """,
+                (user_id, sender_id, dm_code, now),
+            )
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO friends (user_id, friend_user_id, dm_room_code, created_at) VALUES (?, ?, ?, ?)",
+                (user_id, sender_id, dm_code, now),
+            )
+        conn.execute(
+            "DELETE FROM unseen_requests WHERE recipient_id = ? AND sender_id = ?",
+            (user_id, sender_id),
+        )
+        conn.commit()
+        conn.close()
+        ensure_room(dm_code, sender["display_name"], is_anonymous=False, created_by=user_id)
+        return {
+            "friend_id": sender["id"],
+            "username": sender["username"],
+            "display_name": sender["display_name"],
+            "dm_room_code": dm_code,
+        }, None
+
+    if action == "dismiss":
+        conn.execute(
+            "UPDATE unseen_requests SET status = 'dismissed', updated_at = ? WHERE recipient_id = ? AND sender_id = ?",
+            (now, user_id, sender_id),
+        )
+        conn.commit()
+        conn.close()
+        return {"dismissed": True}, None
+
+    if action == "block":
+        if USE_PG:
+            conn.execute(
+                """
+                INSERT INTO blocked_users (user_id, blocked_user_id, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (user_id, blocked_user_id) DO NOTHING
+                """,
+                (user_id, sender_id, now),
+            )
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO blocked_users (user_id, blocked_user_id, created_at) VALUES (?, ?, ?)",
+                (user_id, sender_id, now),
+            )
+        conn.execute(
+            "DELETE FROM friends WHERE user_id = ? AND friend_user_id = ?",
+            (user_id, sender_id),
+        )
+        conn.execute(
+            "DELETE FROM unseen_requests WHERE recipient_id = ? AND sender_id = ?",
+            (user_id, sender_id),
+        )
+        conn.commit()
+        conn.close()
+        return {"blocked": True}, None
+
+    conn.close()
+    return None, "Invalid action."
 
 
 def save_message(room_code: str, sender_id: str, sender_name: str, content: str = "", image_data: str = ""):

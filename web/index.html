@@ -47,7 +47,7 @@
     <img id="lightboxImg" src="" alt="Preview" />
   </div>
 
-  <!-- ANONYMOUS ROOM MODAL (ACCESSIBLE FROM ANYWHERE) -->
+  <!-- ANONYMOUS ROOM MODAL -->
   <div id="anonModal" class="modal-backdrop hidden" onclick="closeAnonModal(event)">
     <div class="modal-card" onclick="event.stopPropagation()">
       <div class="modal-head">
@@ -71,7 +71,7 @@
     </div>
   </div>
 
-  <!-- AUTH / GUEST ENTRY VIEW (WHEN LOGGED OUT & NOT IN ANON CHAT) -->
+  <!-- AUTH / GUEST ENTRY VIEW -->
   <main id="entryView" class="entry-shell hidden">
     <div class="entry-container">
       <div class="entry-showcase">
@@ -87,12 +87,12 @@
 
         <div class="showcase-body">
           <span class="pill-tag">REAL-TIME PRIVATE MESSAGING</span>
-          <h1>Your permanent friend list, plus instant anonymous rooms.</h1>
-          <p>Sign in once to keep your friends and conversations synced across laptop and Android, or spin up a code-locked anonymous room in one tap.</p>
+          <h1>Saved friends, unseen requests, and anonymous rooms.</h1>
+          <p>Receive messages from people who add you even before you save them—then choose to Save Friend, Don't Know, or Block in one tap.</p>
           <div class="feature-pills">
-            <span>⚡ Live WebSocket sync</span>
+            <span>📥 Unseen message inbox</span>
             <span>🖼️ Cross-device photos</span>
-            <span>🔒 Saved &amp; Anonymous modes</span>
+            <span>🔒 Anonymous rooms</span>
           </div>
         </div>
       </div>
@@ -162,7 +162,6 @@
 
   <!-- ADAPTIVE WORKSPACE: FULL-SCREEN SPLIT ON LAPTOP, COMPACT SINGLE-PANE ON ANDROID -->
   <div id="workspaceView" class="workspace-shell hidden">
-    <!-- LEFT SIDEBAR (FRIENDS, ADD FRIEND, ACCOUNT, QUICK ANON) -->
     <aside id="sidebarPane" class="sidebar-pane">
       <header class="sidebar-header">
         <div class="brand">
@@ -195,16 +194,19 @@
       </form>
 
       <div class="section-head">
+        <span>Unseen Requests</span>
+        <span id="unseenCount" class="mono-tag badge-highlight">0</span>
+      </div>
+      <div id="unseenList" class="unseen-list"></div>
+
+      <div class="section-head">
         <span>Saved Friends</span>
         <span id="friendCount" class="mono-tag">0</span>
       </div>
-
       <div id="friendsList" class="friends-list"></div>
     </aside>
 
-    <!-- RIGHT PANE: DESKTOP EMPTY STATE + ACTIVE CHAT -->
     <main id="chatPane" class="chat-pane">
-      <!-- DESKTOP WELCOME PLACEHOLDER WHEN NO CHAT IS OPEN -->
       <div id="desktopEmptyState" class="desktop-empty">
         <div class="empty-emblem">
           <svg width="30" height="30" viewBox="0 0 24 24" fill="none">
@@ -212,15 +214,14 @@
             <circle cx="12" cy="12" r="3" fill="currentColor"/>
           </svg>
         </div>
-        <h2>Select a friend to start chatting</h2>
-        <p>Pick anyone from your saved friends list on the left, or launch an anonymous private room with a shareable code.</p>
+        <h2>Select a chat to start messaging</h2>
+        <p>Open a saved friend, review an unseen request on the left, or launch an anonymous room with a room code.</p>
         <div class="empty-actions">
           <button id="emptyFocusFriendBtn" class="btn btn-secondary" type="button">Add a Friend</button>
           <button id="emptyOpenAnonBtn" class="btn btn-primary" type="button">Open Anonymous Room</button>
         </div>
       </div>
 
-      <!-- ACTIVE CONVERSATION -->
       <section id="activeChatBox" class="active-chat hidden">
         <header class="chat-header">
           <div class="chat-header-left">
@@ -242,6 +243,19 @@
             <button id="themeToggleChat" class="icon-btn sm mobile-only-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
           </div>
         </header>
+
+        <!-- UNKNOWN / UNSEEN CHAT DECISION BANNER -->
+        <div id="unseenActionBar" class="unseen-action-bar hidden">
+          <div class="unseen-banner-copy">
+            <strong>Unknown chat</strong>
+            <span>Not in your saved friends yet.</span>
+          </div>
+          <div class="unseen-banner-btns">
+            <button id="actionSaveFriendBtn" class="action-chip save" type="button">Save Friend</button>
+            <button id="actionDismissBtn" class="action-chip neutral" type="button">Don't Know</button>
+            <button id="actionBlockBtn" class="action-chip block" type="button">Block</button>
+          </div>
+        </div>
 
         <div id="messagesContainer" class="messages-feed"></div>
 

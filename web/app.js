@@ -2,6 +2,7 @@
   token: localStorage.getItem("synlo_token") || "",
   user: null,
   friends: [],
+  unseen: [],
   anonId: localStorage.getItem("synlo_anon_id") || ("anon_" + crypto.randomUUID().slice(0, 8)),
   anonName: "Anonymous",
   theme: localStorage.getItem("synlo_theme") || "dark",
@@ -9,6 +10,7 @@
   ws: null,
   pendingImageData: "",
   typingTimer: null,
+  pollTimer: null,
 };
 localStorage.setItem("synlo_anon_id", state.anonId);
 
@@ -54,6 +56,8 @@ const meDisplayName = document.getElementById("meDisplayName");
 const meHandle = document.getElementById("meHandle");
 const addFriendForm = document.getElementById("addFriendForm");
 const friendUsernameInput = document.getElementById("friendUsernameInput");
+const unseenCount = document.getElementById("unseenCount");
+const unseenList = document.getElementById("unseenList");
 const friendCount = document.getElementById("friendCount");
 const friendsList = document.getElementById("friendsList");
 const logoutBtn = document.getElementById("logoutBtn");
@@ -63,6 +67,10 @@ const chatAvatar = document.getElementById("chatAvatar");
 const chatTitle = document.getElementById("chatTitle");
 const chatBadge = document.getElementById("chatBadge");
 const copyRoomBtn = document.getElementById("copyRoomBtn");
+const unseenActionBar = document.getElementById("unseenActionBar");
+const actionSaveFriendBtn = document.getElementById("actionSaveFriendBtn");
+const actionDismissBtn = document.getElementById("actionDismissBtn");
+const actionBlockBtn = document.getElementById("actionBlockBtn");
 const statusDot = document.getElementById("statusDot");
 const presenceText = document.getElementById("presenceText");
 const messagesContainer = document.getElementById("messagesContainer");
@@ -105,11 +113,7 @@ async function waitForServerBoot() {
       }
     } catch {
       const pct = Math.min(62, 24 + attempts * 3);
-      setBootStage(
-        1,
-        pct,
-        attempts > 2 ? "Cold start in progress — warming server..." : "Waking up server node..."
-      );
+      setBootStage(1, pct, attempts > 2 ? "Cold start in progress — warming server..." : "Waking up server node...");
     }
     await new Promise((r) => setTimeout(r, 1200));
   }
@@ -199,11 +203,36 @@ function showWorkspace(hasAccount) {
 }
 
 function showEntry() {
+  stopBackgroundSync();
   if (state.ws) { state.ws.close(); state.ws = null; }
   state.activeChat = null;
   workspaceView.classList.remove("mobile-chat-open");
   workspaceView.classList.add("hidden");
   entryView.classList.remove("hidden");
+}
+
+function renderUnseen() {
+  unseenCount.textContent = String(state.unseen.length);
+  if (!state.unseen.length) {
+    unseenList.innerHTML = `<div class="empty-msg">No unseen messages from unknown users.</div>`;
+    return;
+  }
+  unseenList.innerHTML = "";
+  state.unseen.forEach((u) => {
+    const isActive = state.activeChat && state.activeChat.code === u.dm_room_code;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `unseen-card${isActive ? " active" : ""}`;
+    btn.innerHTML = `
+      <div class="friend-info">
+        <div class="friend-title">${escapeHtml(u.display_name)} <span class="friend-sub">@${escapeHtml(u.username)}</span></div>
+        <div class="unseen-preview">${escapeHtml(u.last_message || "Sent a message")}</div>
+      </div>
+      <span class="unseen-pill">UNSEEN</span>
+    `;
+    btn.onclick = () => openUnseenChat(u);
+    unseenList.appendChild(btn);
+  });
 }
 
 function renderFriends() {
@@ -231,12 +260,44 @@ function renderFriends() {
   });
 }
 
+async function refreshAccountData() {
+  if (!state.token) return;
+  try {
+    const res = await fetch("/api/auth/me", { headers: headers() });
+    if (!res.ok) return;
+    const data = await res.json();
+    const prevUnseenLen = state.unseen.length;
+    state.user = data.user;
+    state.friends = data.friends || [];
+    state.unseen = data.unseen || [];
+    renderUnseen();
+    renderFriends();
+    if (state.unseen.length > prevUnseenLen) {
+      showToast("New unseen message request");
+    }
+  } catch {}
+}
+
+function startBackgroundSync() {
+  stopBackgroundSync();
+  state.pollTimer = setInterval(refreshAccountData, 4500);
+}
+
+function stopBackgroundSync() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
 function bindAccountUI() {
   meAvatar.textContent = initials(state.user.display_name);
   meDisplayName.textContent = state.user.display_name;
   meHandle.textContent = `@${state.user.username}`;
+  renderUnseen();
   renderFriends();
   showWorkspace(true);
+  startBackgroundSync();
   if (!state.activeChat) {
     desktopEmptyState.classList.remove("hidden");
     activeChatBox.classList.add("hidden");
@@ -259,6 +320,7 @@ async function initSession() {
   const data = await res.json();
   state.user = data.user;
   state.friends = data.friends || [];
+  state.unseen = data.unseen || [];
   bindAccountUI();
 }
 
@@ -274,6 +336,7 @@ loginForm.addEventListener("submit", async (e) => {
   state.token = data.token;
   state.user = data.user;
   state.friends = data.friends || [];
+  state.unseen = data.unseen || [];
   localStorage.setItem("synlo_token", data.token);
   loginPass.value = "";
   bindAccountUI();
@@ -295,6 +358,7 @@ signupForm.addEventListener("submit", async (e) => {
   state.token = data.token;
   state.user = data.user;
   state.friends = data.friends || [];
+  state.unseen = data.unseen || [];
   localStorage.setItem("synlo_token", data.token);
   signupPass.value = "";
   bindAccountUI();
@@ -310,7 +374,9 @@ addFriendForm.addEventListener("submit", async (e) => {
   const data = await res.json();
   if (!res.ok) return showToast(data.detail || "Could not add friend");
   state.friends = data.friends || [];
+  state.unseen = data.unseen || [];
   friendUsernameInput.value = "";
+  renderUnseen();
   renderFriends();
   showToast("Friend saved");
   if (data.friend) openFriendChat(data.friend);
@@ -322,6 +388,7 @@ logoutBtn.onclick = async () => {
   state.token = "";
   state.user = null;
   state.friends = [];
+  state.unseen = [];
   showEntry();
 };
 
@@ -341,6 +408,8 @@ async function launchAnonymousChat(aliasVal, codeVal) {
     title: "Anonymous Room",
     badge: data.room.code,
     isAnon: true,
+    isUnseen: false,
+    senderId: null,
   }, data.messages || []);
 }
 
@@ -355,9 +424,60 @@ async function openFriendChat(friend) {
     title: friend.display_name,
     badge: `@${friend.username}`,
     isAnon: false,
+    isUnseen: false,
+    senderId: friend.friend_id,
   }, data.messages || []);
   renderFriends();
+  renderUnseen();
 }
+
+async function openUnseenChat(reqItem) {
+  const res = await fetch(`/api/chats/${encodeURIComponent(reqItem.dm_room_code)}/messages`);
+  const data = await res.json();
+  enterChat({
+    code: reqItem.dm_room_code,
+    title: reqItem.display_name,
+    badge: `@${reqItem.username}`,
+    isAnon: false,
+    isUnseen: true,
+    senderId: reqItem.sender_id,
+  }, data.messages || []);
+  renderFriends();
+  renderUnseen();
+}
+
+async function runUnseenDecision(action) {
+  if (!state.activeChat?.isUnseen || !state.activeChat?.senderId) return;
+  const senderId = state.activeChat.senderId;
+  const res = await fetch("/api/unseen/action", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ sender_id: senderId, action }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.detail || "Action failed");
+
+  state.friends = data.friends || [];
+  state.unseen = data.unseen || [];
+  renderFriends();
+  renderUnseen();
+
+  if (action === "save") {
+    unseenActionBar.classList.add("hidden");
+    state.activeChat.isUnseen = false;
+    showToast("Saved as friend");
+  } else if (action === "dismiss") {
+    showToast("Moved out of unseen requests");
+    backBtn.click();
+  } else if (action === "block") {
+    showToast("User blocked");
+    backBtn.click();
+  }
+}
+
+actionSaveFriendBtn.onclick = () => runUnseenDecision("save");
+actionDismissBtn.onclick = () => runUnseenDecision("dismiss");
+actionBlockBtn.onclick = () => runUnseenDecision("block");
 
 function enterChat(chatInfo, history) {
   state.activeChat = chatInfo;
@@ -365,6 +485,7 @@ function enterChat(chatInfo, history) {
   chatTitle.textContent = chatInfo.title;
   chatBadge.textContent = chatInfo.badge;
   copyRoomBtn.classList.toggle("hidden", !chatInfo.isAnon);
+  unseenActionBar.classList.toggle("hidden", !chatInfo.isUnseen);
   messagesContainer.innerHTML = "";
 
   if (!history.length) {
@@ -415,6 +536,7 @@ function connectWs(code, isAnon) {
     if (payload.type === "message") {
       appendMessage(payload.message);
       messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      if (state.user) refreshAccountData();
     } else if (payload.type === "presence") {
       presenceText.textContent = `${payload.count} in chat`;
     } else if (payload.type === "typing") {
@@ -434,12 +556,14 @@ function connectWs(code, isAnon) {
 backBtn.onclick = () => {
   if (state.ws) { state.ws.close(); state.ws = null; }
   state.activeChat = null;
+  unseenActionBar.classList.add("hidden");
   clearImage();
   workspaceView.classList.remove("mobile-chat-open");
   if (state.user) {
     activeChatBox.classList.add("hidden");
     desktopEmptyState.classList.remove("hidden");
     renderFriends();
+    renderUnseen();
   } else {
     showEntry();
   }
