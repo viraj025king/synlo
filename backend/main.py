@@ -1,10 +1,10 @@
 ﻿import json
 import random
-import string
+import secrets
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,7 +15,7 @@ import database as db
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR.parent / "web"
 
-app = FastAPI(title="Synlo", version="2.0.0")
+app = FastAPI(title="Synlo", version="4.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -31,66 +31,77 @@ def startup():
     db.init_db()
 
 
-class CreateRoomRequest(BaseModel):
-    room_name: str = "Private Space"
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
 
 
-class JoinRoomRequest(BaseModel):
-    code: str
+class LoginRequest(BaseModel):
+    username: str
+    password: str
 
 
-def generate_invite_code() -> str:
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    p1 = "".join(random.choices(alphabet, k=4))
-    p2 = "".join(random.choices(alphabet, k=4))
-    return f"{p1}-{p2}"
+class AddFriendRequest(BaseModel):
+    username: str
+
+
+class AnonymousRoomRequest(BaseModel):
+    code: str = ""
+
+
+def _extract_token(authorization: Optional[str]) -> str:
+    if not authorization:
+        return ""
+    return authorization[7:].strip() if authorization.lower().startswith("bearer ") else authorization.strip()
+
+
+def _require_user(authorization: Optional[str]) -> dict:
+    user = db.get_user_by_token(_extract_token(authorization))
+    if not user:
+        raise HTTPException(status_code=401, detail="Sign in required.")
+    return user
+
+
+def _gen_code() -> str:
+    chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return f"{''.join(random.choices(chars, k=4))}-{''.join(random.choices(chars, k=4))}"
 
 
 class ConnectionManager:
     def __init__(self):
         self.rooms: Dict[str, List[dict]] = {}
 
-    async def connect(self, room_code: str, websocket: WebSocket, user_id: str, user_name: str):
-        await websocket.accept()
-        room_code = room_code.upper()
-        self.rooms.setdefault(room_code, [])
-        self.rooms[room_code] = [
-            c for c in self.rooms[room_code] if c["user_id"] != user_id
-        ]
-        self.rooms[room_code].append(
-            {"ws": websocket, "user_id": user_id, "user_name": user_name}
-        )
-        await self.broadcast_presence(room_code)
+    async def connect(self, room_code: str, ws: WebSocket, client_id: str, sender_name: str):
+        await ws.accept()
+        code = room_code.upper()
+        self.rooms.setdefault(code, [])
+        self.rooms[code] = [c for c in self.rooms[code] if c["client_id"] != client_id]
+        self.rooms[code].append({"ws": ws, "client_id": client_id, "sender_name": sender_name})
+        await self.broadcast_presence(code)
 
-    def disconnect(self, room_code: str, websocket: WebSocket):
-        room_code = room_code.upper()
-        if room_code in self.rooms:
-            self.rooms[room_code] = [
-                c for c in self.rooms[room_code] if c["ws"] != websocket
-            ]
-            if not self.rooms[room_code]:
-                del self.rooms[room_code]
+    def disconnect(self, room_code: str, ws: WebSocket):
+        code = room_code.upper()
+        if code in self.rooms:
+            self.rooms[code] = [c for c in self.rooms[code] if c["ws"] != ws]
+            if not self.rooms[code]:
+                del self.rooms[code]
 
     async def broadcast(self, room_code: str, payload: dict):
-        room_code = room_code.upper()
-        clients = list(self.rooms.get(room_code, []))
+        code = room_code.upper()
         dead = []
-        for client in clients:
+        for client in list(self.rooms.get(code, [])):
             try:
                 await client["ws"].send_text(json.dumps(payload))
             except Exception:
                 dead.append(client["ws"])
         for ws in dead:
-            self.disconnect(room_code, ws)
+            self.disconnect(code, ws)
 
     async def broadcast_presence(self, room_code: str):
-        room_code = room_code.upper()
-        clients = self.rooms.get(room_code, [])
-        users = [{"user_id": c["user_id"], "user_name": c["user_name"]} for c in clients]
-        await self.broadcast(
-            room_code,
-            {"type": "presence", "count": len(users), "users": users},
-        )
+        code = room_code.upper()
+        users = [{"client_id": c["client_id"], "sender_name": c["sender_name"]} for c in self.rooms.get(code, [])]
+        await self.broadcast(code, {"type": "presence", "count": len(users), "users": users})
 
 
 manager = ConnectionManager()
@@ -98,41 +109,79 @@ manager = ConnectionManager()
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "synlo", "version": "2.0.0"}
+    return {"status": "ok", "service": "synlo", "storage": "postgres" if db.USE_PG else "sqlite"}
 
 
-@app.post("/api/rooms")
-def create_room(req: CreateRoomRequest):
-    for _ in range(10):
-        code = generate_invite_code()
-        if not db.get_room(code):
-            room = db.create_room(code, req.room_name)
-            return {"room": room}
-    raise HTTPException(status_code=500, detail="Could not generate unique room code")
+@app.post("/api/auth/register")
+def register(req: RegisterRequest):
+    res, err = db.create_user(req.username, req.password, req.display_name)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"token": res["token"], "user": res["user"], "friends": []}
 
 
-@app.post("/api/rooms/join")
-def join_room(req: JoinRoomRequest):
-    clean_code = req.code.strip().upper()
-    if len(clean_code) == 8 and "-" not in clean_code:
-        clean_code = f"{clean_code[:4]}-{clean_code[4:]}"
-    room = db.get_room(clean_code)
-    if not room:
-        raise HTTPException(status_code=404, detail="Room not found. Check the invite code.")
-    messages = db.get_messages(clean_code)
-    return {"room": room, "messages": messages}
+@app.post("/api/auth/login")
+def login(req: LoginRequest):
+    res, err = db.login_user(req.username, req.password)
+    if err:
+        raise HTTPException(status_code=401, detail=err)
+    return {"token": res["token"], "user": res["user"], "friends": db.get_friends(res["user"]["id"])}
+
+
+@app.get("/api/auth/me")
+def me(authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    return {"user": user, "friends": db.get_friends(user["id"])}
+
+
+@app.post("/api/auth/logout")
+def logout(authorization: Optional[str] = Header(default=None)):
+    token = _extract_token(authorization)
+    if token:
+        db.delete_session(token)
+    return {"ok": True}
+
+
+@app.post("/api/friends")
+def add_friend(req: AddFriendRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    friend, err = db.add_friend_chat(user["id"], req.username)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"friend": friend, "friends": db.get_friends(user["id"])}
+
+
+@app.get("/api/chats/{room_code}/messages")
+def chat_history(room_code: str):
+    code = room_code.strip().upper()
+    return {"messages": db.get_messages(code)}
+
+
+@app.post("/api/anon-room")
+def open_anon_room(req: AnonymousRoomRequest):
+    raw = req.code.strip().upper()
+    code = raw if raw else _gen_code()
+    if len(code) == 8 and "-" not in code:
+        code = f"{code[:4]}-{code[4:]}"
+    room = db.ensure_room(code, f"Anon {code}", is_anonymous=True)
+    return {"room": room, "messages": db.get_messages(code)}
 
 
 @app.websocket("/ws/{room_code}")
-async def websocket_endpoint(websocket: WebSocket, room_code: str):
-    room_code = room_code.upper()
-    user_id = websocket.query_params.get("user_id", "anon")
-    user_name = websocket.query_params.get("user_name", "Guest")
+async def ws_chat(websocket: WebSocket, room_code: str):
+    code = room_code.strip().upper()
+    token = websocket.query_params.get("token", "")
+    user = db.get_user_by_token(token)
 
-    if not db.get_room(room_code):
-        db.create_room(room_code, "Private Space")
+    if user:
+        client_id = user["id"]
+        sender_name = user["display_name"]
+    else:
+        client_id = websocket.query_params.get("anon_id") or ("anon_" + secrets.token_hex(6))
+        sender_name = (websocket.query_params.get("anon_name") or "Anonymous").strip()[:24] or "Anonymous"
+        db.ensure_room(code, f"Anon {code}", is_anonymous=True)
 
-    await manager.connect(room_code, websocket, user_id, user_name)
+    await manager.connect(code, websocket, client_id, sender_name)
     try:
         while True:
             raw = await websocket.receive_text()
@@ -146,40 +195,30 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str):
                     continue
                 if len(image_data) > 4_500_000:
                     continue
-                saved = db.save_message(
-                    room_code=room_code,
-                    sender_id=user_id,
-                    sender_name=user_name,
-                    content=content,
-                    image_data=image_data,
-                )
-                await manager.broadcast(
-                    room_code,
-                    {"type": "message", "message": saved},
-                )
+                saved = db.save_message(code, client_id, sender_name, content, image_data)
+                await manager.broadcast(code, {"type": "message", "message": saved})
 
             elif msg_type == "typing":
-                is_typing = bool(data.get("is_typing", False))
                 await manager.broadcast(
-                    room_code,
+                    code,
                     {
                         "type": "typing",
-                        "user_id": user_id,
-                        "user_name": user_name,
-                        "is_typing": is_typing,
+                        "client_id": client_id,
+                        "sender_name": sender_name,
+                        "is_typing": bool(data.get("is_typing", False)),
                     },
                 )
     except WebSocketDisconnect:
-        manager.disconnect(room_code, websocket)
-        await manager.broadcast_presence(room_code)
+        manager.disconnect(code, websocket)
+        await manager.broadcast_presence(code)
     except Exception:
-        manager.disconnect(room_code, websocket)
-        await manager.broadcast_presence(room_code)
+        manager.disconnect(code, websocket)
+        await manager.broadcast_presence(code)
 
 
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
     @app.get("/")
-    def serve_index():
+    def index():
         return FileResponse(str(WEB_DIR / "index.html"))

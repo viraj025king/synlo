@@ -6,138 +6,164 @@
   <title>Synlo</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="bg-canvas">
-    <div class="bg-grid"></div>
-    <div class="ambient-orb orb-1"></div>
-    <div class="ambient-orb orb-2"></div>
+  <!-- GAME-LIKE SERVER BOOT / COLD-START LOADING OVERLAY -->
+  <div id="bootOverlay" class="boot-overlay" aria-live="polite">
+    <div class="boot-card">
+      <div class="boot-badge">SYNLO // NODE BOOT</div>
+      <div class="boot-crest" aria-hidden="true">
+        <div class="boot-ring"></div>
+        <div class="boot-core">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="12" cy="12" r="3" fill="currentColor"/>
+          </svg>
+        </div>
+      </div>
+      <h1 class="boot-title">Starting Synlo Server</h1>
+      <p id="bootStatusText" class="boot-sub">Spinning up compute node...</p>
+
+      <div class="boot-meter">
+        <div id="bootProgressBar" class="boot-meter-fill"></div>
+      </div>
+
+      <div class="boot-meta">
+        <span id="bootStageLabel">STAGE 01 / 03</span>
+        <span id="bootPercent">18%</span>
+      </div>
+    </div>
   </div>
 
-  <!-- Toast Notification -->
+  <div class="ambient-glow glow-1"></div>
+  <div class="ambient-glow glow-2"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <!-- Full-Screen Image Lightbox -->
   <div id="lightbox" class="lightbox hidden" onclick="closeLightbox(event)">
-    <div class="lightbox-bar">
-      <a id="lightboxDownload" class="lightbox-action" download="synlo-photo.jpg" title="Download image" aria-label="Download image">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
-        </svg>
-      </a>
-      <button class="lightbox-action" onclick="closeLightbox(event)" title="Close" aria-label="Close">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-          <path d="M18 6L6 18M6 6l12 12"/>
-        </svg>
-      </button>
-    </div>
-    <img id="lightboxImg" src="" alt="Full preview" />
+    <button class="lightbox-close" onclick="closeLightbox(event)" aria-label="Close">✕</button>
+    <img id="lightboxImg" src="" alt="Preview" />
   </div>
 
-  <!-- LOBBY VIEW -->
-  <main id="lobbyView" class="lobby-shell">
+  <!-- START / LOGIN / ANONYMOUS ENTRY VIEW -->
+  <main id="entryView" class="lobby-shell hidden">
     <header class="lobby-topbar">
       <div class="brand">
-        <div class="brand-emblem">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-            <rect x="3" y="3" width="8" height="8" rx="2.5" fill="currentColor"/>
-            <rect x="13" y="13" width="8" height="8" rx="2.5" fill="currentColor" opacity="0.65"/>
-            <path d="M14 6h4a2 2 0 0 1 2 2v2M10 18H6a2 2 0 0 1-2-2v-2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        <div class="brand-mark">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="12" cy="12" r="2.8" fill="currentColor"/>
           </svg>
         </div>
         <span class="brand-name">Synlo</span>
       </div>
-
-      <button id="themeToggleLobby" class="icon-btn" title="Switch theme" aria-label="Switch theme">
-        <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-        </svg>
-        <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-        </svg>
-      </button>
+      <button id="themeToggleEntry" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
     </header>
 
     <section class="lobby-card">
-      <div class="lobby-header-copy">
-        <h1>Private rooms, zero friction.</h1>
-        <p>Instant invite-code chat that stays alive for your session.</p>
+      <div class="hero-copy">
+        <h1>Saved friends or anonymous chat.</h1>
+        <p>Log in for permanent friend chats, or jump into an anonymous room.</p>
       </div>
 
-      <!-- Identity Row with Live Avatar Preview -->
-      <div class="identity-box">
-        <div id="lobbyAvatarPreview" class="live-avatar">?</div>
-        <div class="identity-field">
-          <label for="displayNameInput">Your Display Name</label>
-          <input id="displayNameInput" type="text" maxlength="24" placeholder="Type your name..." autocomplete="off" />
+      <div class="segmented-tabs">
+        <button id="tabLogin" class="seg-tab active" type="button">Log In</button>
+        <button id="tabSignup" class="seg-tab" type="button">Sign Up</button>
+        <button id="tabAnon" class="seg-tab" type="button">Anonymous</button>
+      </div>
+
+      <form id="loginForm" class="stack-form">
+        <div class="field-group">
+          <label for="loginUser">Username</label>
+          <input id="loginUser" type="text" maxlength="24" placeholder="your_username" required />
         </div>
-      </div>
-
-      <!-- Segmented Mode Switcher -->
-      <div class="segmented-tabs" role="tablist">
-        <button id="tabCreate" class="seg-tab active" role="tab" aria-selected="true">Create a Room</button>
-        <button id="tabJoin" class="seg-tab" role="tab" aria-selected="false">Join with Code</button>
-      </div>
-
-      <!-- Create Mode Panel -->
-      <div id="panelCreate" class="mode-panel">
-        <div class="field-stack">
-          <label for="roomNameInput">Room Title <span class="opt-label">(optional)</span></label>
-          <input id="roomNameInput" type="text" maxlength="32" placeholder="e.g. Late Night Study, Hangout..." autocomplete="off" />
+        <div class="field-group">
+          <label for="loginPass">Password</label>
+          <input id="loginPass" type="password" placeholder="Your password" required />
         </div>
-        <button id="createRoomBtn" class="btn btn-primary">
-          <span>Create Room &amp; Get Code</span>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M5 12h14M13 5l7 7-7 7"/>
-          </svg>
-        </button>
-      </div>
+        <button type="submit" class="btn btn-primary">Log In</button>
+      </form>
 
-      <!-- Join Mode Panel -->
-      <div id="panelJoin" class="mode-panel hidden">
-        <div class="field-stack">
-          <label for="inviteCodeInput">8-Character Invite Code</label>
-          <input id="inviteCodeInput" class="mono-input" type="text" maxlength="9" placeholder="XXXX-XXXX" autocomplete="off" />
+      <form id="signupForm" class="stack-form hidden">
+        <div class="field-group">
+          <label for="signupUser">Username</label>
+          <input id="signupUser" type="text" maxlength="24" placeholder="choose_username" required />
         </div>
-        <button id="joinRoomBtn" class="btn btn-primary">
-          <span>Enter Room</span>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/>
-          </svg>
-        </button>
-      </div>
+        <div class="field-group">
+          <label for="signupName">Display Name</label>
+          <input id="signupName" type="text" maxlength="24" placeholder="Your name" />
+        </div>
+        <div class="field-group">
+          <label for="signupPass">Password</label>
+          <input id="signupPass" type="password" minlength="6" placeholder="At least 6 characters" required />
+        </div>
+        <button type="submit" class="btn btn-primary">Create Account</button>
+      </form>
 
-      <!-- Recent Spaces -->
-      <div id="recentSection" class="recent-section hidden">
-        <div class="recent-header">
-          <span>Recent Rooms</span>
-          <button id="clearRecentBtn" class="text-btn">Clear</button>
+      <div id="anonPanel" class="stack-form hidden">
+        <div class="field-group">
+          <label for="anonAlias">Anonymous Nickname <span class="opt-label">(optional)</span></label>
+          <input id="anonAlias" type="text" maxlength="24" placeholder="Anonymous" />
         </div>
-        <div id="recentList" class="recent-list"></div>
+        <div class="field-group">
+          <label for="anonCode">Private Room Code <span class="opt-label">(leave blank to generate)</span></label>
+          <input id="anonCode" class="mono-input" type="text" maxlength="9" placeholder="XXXX-XXXX" />
+        </div>
+        <button id="startAnonBtn" type="button" class="btn btn-primary">Open Anonymous Chat</button>
       </div>
     </section>
   </main>
 
-  <!-- CHAT ROOM VIEW -->
+  <!-- ACCOUNT FRIENDS HUB -->
+  <main id="accountView" class="lobby-shell hidden">
+    <header class="lobby-topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="12" cy="12" r="2.8" fill="currentColor"/>
+          </svg>
+        </div>
+        <span class="brand-name">Synlo</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="quickAnonBtn" class="mini-btn" type="button">Anonymous Chat</button>
+        <button id="themeToggleAccount" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
+        <button id="logoutBtn" class="icon-btn" title="Log out" aria-label="Log out">⎋</button>
+      </div>
+    </header>
+
+    <section class="lobby-card">
+      <div class="account-banner">
+        <div>
+          <div id="meDisplayName" class="me-name">User</div>
+          <div id="meHandle" class="me-handle">@user</div>
+        </div>
+      </div>
+
+      <form id="addFriendForm" class="inline-row">
+        <input id="friendUsernameInput" type="text" maxlength="24" placeholder="Add friend by @username..." required />
+        <button type="submit" class="btn btn-primary compact-btn">Save Friend</button>
+      </form>
+
+      <div class="section-head">
+        <span>Saved Friends</span>
+        <span id="friendCount" class="mono-tag">0</span>
+      </div>
+      <div id="friendsList" class="friends-list"></div>
+    </section>
+  </main>
+
+  <!-- CHAT VIEW -->
   <section id="chatView" class="chat-shell hidden">
     <header class="chat-header">
       <div class="chat-header-left">
-        <button id="leaveRoomBtn" class="icon-btn" title="Back to Lobby" aria-label="Back to Lobby">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <path d="M15 18l-6-6 6-6"/>
-          </svg>
-        </button>
-        <div class="room-meta">
+        <button id="backBtn" class="icon-btn" title="Back" aria-label="Back">←</button>
+        <div>
           <div class="room-title-row">
-            <h2 id="activeRoomName">Private Space</h2>
-            <button id="copyCodeBtn" class="code-pill" title="Copy invite code">
-              <span id="activeRoomCode">XXXX-XXXX</span>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-              </svg>
-            </button>
+            <h2 id="chatTitle">Chat</h2>
+            <span id="chatBadge" class="code-pill">SAVED</span>
           </div>
           <div class="presence-row">
             <span id="statusDot" class="status-dot"></span>
@@ -145,65 +171,26 @@
           </div>
         </div>
       </div>
-
-      <div class="chat-header-right">
-        <button id="themeToggleChat" class="icon-btn" title="Switch theme" aria-label="Switch theme">
-          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-          </svg>
-          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
-        </button>
-      </div>
+      <button id="themeToggleChat" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
     </header>
 
-    <!-- Message Feed -->
     <div id="messagesContainer" class="messages-feed"></div>
 
-    <!-- Scroll to bottom pill -->
-    <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" aria-label="Scroll to latest">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-        <path d="M6 9l6 6 6-6"/>
-      </svg>
-    </button>
-
-    <!-- Typing Indicator -->
     <div id="typingIndicator" class="typing-bar hidden">
-      <div class="typing-dots"><span></span><span></span><span></span></div>
       <span id="typingText">typing...</span>
     </div>
 
-    <!-- Composer -->
     <footer class="composer-wrap">
       <div id="imagePreviewBar" class="image-preview-bar hidden">
-        <div class="preview-thumb-wrap">
-          <img id="imagePreviewImg" src="" alt="Selected attachment" />
-          <button id="removeImageBtn" class="remove-img-btn" title="Remove image" aria-label="Remove image">✕</button>
-        </div>
-        <div class="preview-copy">
-          <span class="preview-title">Photo ready to send</span>
-          <span class="preview-sub">Add a caption or press send</span>
-        </div>
+        <img id="imagePreviewImg" src="" alt="Preview" />
+        <span class="preview-label">Photo ready</span>
+        <button id="removeImageBtn" class="remove-img-btn" type="button">✕</button>
       </div>
-
       <div class="composer-box">
         <input id="imageFileInput" type="file" accept="image/*" class="hidden" />
-        <button id="attachImageBtn" class="attach-btn" title="Attach photo" aria-label="Attach photo">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="18" height="18" rx="4"/>
-            <circle cx="8.5" cy="8.5" r="1.5"/>
-            <path d="M21 15l-5-5L5 21"/>
-          </svg>
-        </button>
-
+        <button id="attachImageBtn" class="attach-btn" type="button" title="Send photo">📷</button>
         <textarea id="messageInput" rows="1" placeholder="Write a message..." maxlength="4000"></textarea>
-
-        <button id="sendBtn" class="send-btn" title="Send" aria-label="Send">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
-            <path d="M12 19V5M5 12l7-7 7 7"/>
-          </svg>
-        </button>
+        <button id="sendBtn" class="send-btn" type="button" title="Send">➤</button>
       </div>
     </footer>
   </section>

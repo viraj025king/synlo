@@ -1,45 +1,59 @@
 ﻿const state = {
-  userId: localStorage.getItem("synlo_user_id") || crypto.randomUUID(),
-  userName: localStorage.getItem("synlo_user_name") || "",
+  token: localStorage.getItem("synlo_token") || "",
+  user: null,
+  friends: [],
+  anonId: localStorage.getItem("synlo_anon_id") || ("anon_" + crypto.randomUUID().slice(0, 8)),
+  anonName: "Anonymous",
   theme: localStorage.getItem("synlo_theme") || "dark",
-  room: null,
+  activeChat: null,
   ws: null,
   pendingImageData: "",
-  typingTimeout: null,
-  isTyping: false,
-  lastRenderedSender: null,
-  lastRenderedDate: null,
+  typingTimer: null,
 };
+localStorage.setItem("synlo_anon_id", state.anonId);
 
-localStorage.setItem("synlo_user_id", state.userId);
+const bootOverlay = document.getElementById("bootOverlay");
+const bootStatusText = document.getElementById("bootStatusText");
+const bootProgressBar = document.getElementById("bootProgressBar");
+const bootStageLabel = document.getElementById("bootStageLabel");
+const bootPercent = document.getElementById("bootPercent");
 
-const lobbyView = document.getElementById("lobbyView");
+const entryView = document.getElementById("entryView");
+const accountView = document.getElementById("accountView");
 const chatView = document.getElementById("chatView");
-const displayNameInput = document.getElementById("displayNameInput");
-const lobbyAvatarPreview = document.getElementById("lobbyAvatarPreview");
-const tabCreate = document.getElementById("tabCreate");
-const tabJoin = document.getElementById("tabJoin");
-const panelCreate = document.getElementById("panelCreate");
-const panelJoin = document.getElementById("panelJoin");
 
-const roomNameInput = document.getElementById("roomNameInput");
-const inviteCodeInput = document.getElementById("inviteCodeInput");
-const createRoomBtn = document.getElementById("createRoomBtn");
-const joinRoomBtn = document.getElementById("joinRoomBtn");
-const recentSection = document.getElementById("recentSection");
-const recentList = document.getElementById("recentList");
-const clearRecentBtn = document.getElementById("clearRecentBtn");
+const tabLogin = document.getElementById("tabLogin");
+const tabSignup = document.getElementById("tabSignup");
+const tabAnon = document.getElementById("tabAnon");
+const loginForm = document.getElementById("loginForm");
+const signupForm = document.getElementById("signupForm");
+const anonPanel = document.getElementById("anonPanel");
 
-const activeRoomName = document.getElementById("activeRoomName");
-const activeRoomCode = document.getElementById("activeRoomCode");
-const copyCodeBtn = document.getElementById("copyCodeBtn");
-const leaveRoomBtn = document.getElementById("leaveRoomBtn");
+const loginUser = document.getElementById("loginUser");
+const loginPass = document.getElementById("loginPass");
+const signupUser = document.getElementById("signupUser");
+const signupName = document.getElementById("signupName");
+const signupPass = document.getElementById("signupPass");
+const anonAlias = document.getElementById("anonAlias");
+const anonCode = document.getElementById("anonCode");
+const startAnonBtn = document.getElementById("startAnonBtn");
+
+const meDisplayName = document.getElementById("meDisplayName");
+const meHandle = document.getElementById("meHandle");
+const addFriendForm = document.getElementById("addFriendForm");
+const friendUsernameInput = document.getElementById("friendUsernameInput");
+const friendCount = document.getElementById("friendCount");
+const friendsList = document.getElementById("friendsList");
+const quickAnonBtn = document.getElementById("quickAnonBtn");
+const logoutBtn = document.getElementById("logoutBtn");
+
+const backBtn = document.getElementById("backBtn");
+const chatTitle = document.getElementById("chatTitle");
+const chatBadge = document.getElementById("chatBadge");
 const statusDot = document.getElementById("statusDot");
 const presenceText = document.getElementById("presenceText");
 const messagesContainer = document.getElementById("messagesContainer");
-const scrollBottomBtn = document.getElementById("scrollBottomBtn");
 const typingIndicator = document.getElementById("typingIndicator");
-const typingText = document.getElementById("typingText");
 
 const imageFileInput = document.getElementById("imageFileInput");
 const attachImageBtn = document.getElementById("attachImageBtn");
@@ -49,26 +63,47 @@ const removeImageBtn = document.getElementById("removeImageBtn");
 const messageInput = document.getElementById("messageInput");
 const sendBtn = document.getElementById("sendBtn");
 
-// Harmonious jewel-tone palette per participant
-const SENDER_PALETTES = [
-  { bg: "linear-gradient(135deg, #0284c7, #0ea5e9)", nameDark: "#38bdf8", nameLight: "#0284c7" },
-  { bg: "linear-gradient(135deg, #d97706, #f59e0b)", nameDark: "#fbbf24", nameLight: "#b45309" },
-  { bg: "linear-gradient(135deg, #e11d48, #f43f5e)", nameDark: "#fb7185", nameLight: "#be123c" },
-  { bg: "linear-gradient(135deg, #0d9488, #14b8a6)", nameDark: "#2dd4bf", nameLight: "#0f766e" },
-  { bg: "linear-gradient(135deg, #ea580c, #f97316)", nameDark: "#fb923c", nameLight: "#c2410c" },
-];
-
-function getSenderPalette(seed) {
-  let hash = 0;
-  const str = String(seed || "user");
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash << 5) - hash + str.charCodeAt(i);
-    hash |= 0;
-  }
-  return SENDER_PALETTES[Math.abs(hash) % SENDER_PALETTES.length];
+function setBootStage(stageNum, pct, text) {
+  bootStageLabel.textContent = `STAGE 0${stageNum} / 03`;
+  bootPercent.textContent = `${pct}%`;
+  bootProgressBar.style.width = `${pct}%`;
+  bootStatusText.textContent = text;
 }
 
-// Theme
+async function waitForServerBoot() {
+  setBootStage(1, 24, "Waking up server node...");
+  let attempts = 0;
+  while (attempts < 45) {
+    attempts += 1;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch("/health", { cache: "no-store", signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        setBootStage(2, 68, `Connected (${data.storage || "ready"})...`);
+        await new Promise((r) => setTimeout(r, 240));
+        setBootStage(3, 100, "Launching Synlo interface...");
+        await new Promise((r) => setTimeout(r, 220));
+        bootOverlay.classList.add("fade-out");
+        setTimeout(() => bootOverlay.classList.add("hidden"), 380);
+        return;
+      }
+    } catch {
+      const pct = Math.min(62, 24 + attempts * 3);
+      setBootStage(
+        1,
+        pct,
+        attempts > 2 ? "Cold start in progress — warming server..." : "Waking up server node..."
+      );
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+  bootOverlay.classList.add("fade-out");
+  setTimeout(() => bootOverlay.classList.add("hidden"), 380);
+}
+
 function applyTheme(theme) {
   state.theme = theme;
   document.documentElement.setAttribute("data-theme", theme);
@@ -76,412 +111,321 @@ function applyTheme(theme) {
 }
 applyTheme(state.theme);
 
-document.getElementById("themeToggleLobby").onclick = () =>
-  applyTheme(state.theme === "dark" ? "light" : "dark");
-document.getElementById("themeToggleChat").onclick = () =>
-  applyTheme(state.theme === "dark" ? "light" : "dark");
-
-// Live Avatar Preview in Lobby
-function updateLobbyAvatar(name) {
-  const clean = (name || "").trim();
-  lobbyAvatarPreview.textContent = clean ? clean.charAt(0).toUpperCase() : "?";
-}
-displayNameInput.value = state.userName;
-updateLobbyAvatar(state.userName);
-displayNameInput.addEventListener("input", () => updateLobbyAvatar(displayNameInput.value));
-
-// Segmented Tabs
-function switchLobbyTab(mode) {
-  const isCreate = mode === "create";
-  tabCreate.classList.toggle("active", isCreate);
-  tabJoin.classList.toggle("active", !isCreate);
-  tabCreate.setAttribute("aria-selected", isCreate);
-  tabJoin.setAttribute("aria-selected", !isCreate);
-  panelCreate.classList.toggle("hidden", !isCreate);
-  panelJoin.classList.toggle("hidden", isCreate);
-  (isCreate ? roomNameInput : inviteCodeInput).focus();
-}
-tabCreate.onclick = () => switchLobbyTab("create");
-tabJoin.onclick = () => switchLobbyTab("join");
-
-// Auto-format XXXX-XXXX invite code
-inviteCodeInput.addEventListener("input", () => {
-  const raw = inviteCodeInput.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
-  inviteCodeInput.value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+["themeToggleEntry", "themeToggleAccount", "themeToggleChat"].forEach((id) => {
+  document.getElementById(id).onclick = () => applyTheme(state.theme === "dark" ? "light" : "dark");
 });
 
-// Toast
 let toastTimer;
 function showToast(msg) {
-  const toast = document.getElementById("toast");
-  toast.textContent = msg;
-  toast.classList.add("show");
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove("show"), 2500);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
 }
 
-// Lightbox with Download
 function openLightbox(src) {
-  const lb = document.getElementById("lightbox");
   document.getElementById("lightboxImg").src = src;
-  document.getElementById("lightboxDownload").href = src;
-  lb.classList.remove("hidden");
+  document.getElementById("lightbox").classList.remove("hidden");
 }
-window.closeLightbox = function (e) {
-  if (e.target.id === "lightbox" || e.target.closest("button.lightbox-action")) {
+window.closeLightbox = (e) => {
+  if (e.target.id === "lightbox" || e.target.classList.contains("lightbox-close")) {
     document.getElementById("lightbox").classList.add("hidden");
   }
 };
 
-// Recent Rooms
-function getRecentRooms() {
-  try {
-    return JSON.parse(localStorage.getItem("synlo_recent_rooms") || "[]");
-  } catch {
-    return [];
-  }
+function selectEntryTab(tab) {
+  tabLogin.classList.toggle("active", tab === "login");
+  tabSignup.classList.toggle("active", tab === "signup");
+  tabAnon.classList.toggle("active", tab === "anon");
+  loginForm.classList.toggle("hidden", tab !== "login");
+  signupForm.classList.toggle("hidden", tab !== "signup");
+  anonPanel.classList.toggle("hidden", tab !== "anon");
 }
+tabLogin.onclick = () => selectEntryTab("login");
+tabSignup.onclick = () => selectEntryTab("signup");
+tabAnon.onclick = () => selectEntryTab("anon");
 
-function saveRecentRoom(room) {
-  const list = getRecentRooms().filter((r) => r.code !== room.code);
-  list.unshift({ code: room.code, name: room.name });
-  localStorage.setItem("synlo_recent_rooms", JSON.stringify(list.slice(0, 6)));
-  renderRecentRooms();
-}
-
-function renderRecentRooms() {
-  const list = getRecentRooms();
-  if (!list.length) {
-    recentSection.classList.add("hidden");
-    return;
-  }
-  recentSection.classList.remove("hidden");
-  recentList.innerHTML = "";
-  list.forEach((item) => {
-    const btn = document.createElement("button");
-    btn.className = "recent-chip";
-    btn.innerHTML = `<span>${escapeHtml(item.name)}</span><code>${escapeHtml(item.code)}</code>`;
-    btn.onclick = () => {
-      switchLobbyTab("join");
-      inviteCodeInput.value = item.code;
-      joinRoomByCode(item.code);
-    };
-    recentList.appendChild(btn);
-  });
-}
-renderRecentRooms();
-
-clearRecentBtn.onclick = () => {
-  localStorage.removeItem("synlo_recent_rooms");
-  renderRecentRooms();
-};
-
-function ensureDisplayName() {
-  const name = displayNameInput.value.trim();
-  if (!name) {
-    displayNameInput.focus();
-    showToast("Enter your display name first");
-    return null;
-  }
-  state.userName = name;
-  localStorage.setItem("synlo_user_name", name);
-  return name;
-}
-
-createRoomBtn.onclick = async () => {
-  const name = ensureDisplayName();
-  if (!name) return;
-
-  createRoomBtn.disabled = true;
-  try {
-    const res = await fetch("/api/rooms", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ room_name: roomNameInput.value.trim() || "Private Space" }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Failed to create room");
-    enterRoom(data.room, []);
-  } catch (err) {
-    showToast(err.message);
-  } finally {
-    createRoomBtn.disabled = false;
-  }
-};
-
-async function joinRoomByCode(rawCode) {
-  const name = ensureDisplayName();
-  if (!name) return;
-
-  const code = (rawCode || inviteCodeInput.value).trim().toUpperCase();
-  if (!code) {
-    inviteCodeInput.focus();
-    showToast("Enter an invite code");
-    return;
-  }
-
-  joinRoomBtn.disabled = true;
-  try {
-    const res = await fetch("/api/rooms/join", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Room not found");
-    enterRoom(data.room, data.messages || []);
-  } catch (err) {
-    showToast(err.message);
-  } finally {
-    joinRoomBtn.disabled = false;
-  }
-}
-
-joinRoomBtn.onclick = () => joinRoomByCode();
-inviteCodeInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") joinRoomByCode();
+anonCode.addEventListener("input", () => {
+  const raw = anonCode.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
+  anonCode.value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
 });
 
-function enterRoom(room, initialMessages) {
-  state.room = room;
-  state.lastRenderedSender = null;
-  state.lastRenderedDate = null;
-  saveRecentRoom(room);
+function headers() {
+  return { "Content-Type": "application/json", Authorization: `Bearer ${state.token}` };
+}
 
-  activeRoomName.textContent = room.name;
-  activeRoomCode.textContent = room.code;
+function showView(viewName) {
+  entryView.classList.toggle("hidden", viewName !== "entry");
+  accountView.classList.toggle("hidden", viewName !== "account");
+  chatView.classList.toggle("hidden", viewName !== "chat");
+}
 
-  lobbyView.classList.add("hidden");
-  chatView.classList.remove("hidden");
+function renderFriends() {
+  friendCount.textContent = String(state.friends.length);
+  if (!state.friends.length) {
+    friendsList.innerHTML = `<div class="empty-msg">No saved friends yet. Add a friend by @username above.</div>`;
+    return;
+  }
+  friendsList.innerHTML = "";
+  state.friends.forEach((f) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "friend-card";
+    btn.innerHTML = `
+      <div>
+        <div><strong>${escapeHtml(f.display_name)}</strong></div>
+        <div class="friend-sub">@${escapeHtml(f.username)}</div>
+      </div>
+      <span class="friend-open">Chat →</span>
+    `;
+    btn.onclick = () => openFriendChat(f);
+    friendsList.appendChild(btn);
+  });
+}
 
-  renderAllMessages(initialMessages);
-  connectWebSocket(room.code);
+async function initSession() {
+  await waitForServerBoot();
+  if (!state.token) {
+    showView("entry");
+    return;
+  }
+  const res = await fetch("/api/auth/me", { headers: headers() });
+  if (!res.ok) {
+    localStorage.removeItem("synlo_token");
+    state.token = "";
+    showView("entry");
+    return;
+  }
+  const data = await res.json();
+  state.user = data.user;
+  state.friends = data.friends || [];
+  meDisplayName.textContent = state.user.display_name;
+  meHandle.textContent = `@${state.user.username}`;
+  renderFriends();
+  showView("account");
+}
+
+loginForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: loginUser.value.trim(), password: loginPass.value }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.detail || "Login failed");
+  state.token = data.token;
+  state.user = data.user;
+  state.friends = data.friends || [];
+  localStorage.setItem("synlo_token", data.token);
+  loginPass.value = "";
+  meDisplayName.textContent = state.user.display_name;
+  meHandle.textContent = `@${state.user.username}`;
+  renderFriends();
+  showView("account");
+});
+
+signupForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const res = await fetch("/api/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: signupUser.value.trim(),
+      display_name: signupName.value.trim(),
+      password: signupPass.value,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.detail || "Sign up failed");
+  state.token = data.token;
+  state.user = data.user;
+  state.friends = data.friends || [];
+  localStorage.setItem("synlo_token", data.token);
+  signupPass.value = "";
+  meDisplayName.textContent = state.user.display_name;
+  meHandle.textContent = `@${state.user.username}`;
+  renderFriends();
+  showView("account");
+});
+
+addFriendForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const res = await fetch("/api/friends", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ username: friendUsernameInput.value.trim() }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.detail || "Could not add friend");
+  state.friends = data.friends || [];
+  friendUsernameInput.value = "";
+  renderFriends();
+  showToast("Friend saved");
+});
+
+logoutBtn.onclick = async () => {
+  try { await fetch("/api/auth/logout", { method: "POST", headers: headers() }); } catch {}
+  localStorage.removeItem("synlo_token");
+  state.token = "";
+  state.user = null;
+  state.friends = [];
+  showView("entry");
+};
+
+quickAnonBtn.onclick = () => {
+  selectEntryTab("anon");
+  showView("entry");
+};
+
+startAnonBtn.onclick = async () => {
+  state.anonName = (anonAlias.value.trim() || "Anonymous").slice(0, 24);
+  const res = await fetch("/api/anon-room", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: anonCode.value.trim().toUpperCase() }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.detail || "Could not open anonymous chat");
+  enterChat({
+    code: data.room.code,
+    title: `Anon · ${data.room.code}`,
+    badge: "ANONYMOUS",
+    isAnon: true,
+  }, data.messages || []);
+};
+
+async function openFriendChat(friend) {
+  const res = await fetch(`/api/chats/${encodeURIComponent(friend.dm_room_code)}/messages`);
+  const data = await res.json();
+  enterChat({
+    code: friend.dm_room_code,
+    title: friend.display_name,
+    badge: `@${friend.username}`,
+    isAnon: false,
+  }, data.messages || []);
+}
+
+function enterChat(chatInfo, history) {
+  state.activeChat = chatInfo;
+  chatTitle.textContent = chatInfo.title;
+  chatBadge.textContent = chatInfo.badge;
+  messagesContainer.innerHTML = "";
+
+  if (!history.length) {
+    messagesContainer.innerHTML = `<div class="empty-msg">No messages yet. Say hello!</div>`;
+  } else {
+    history.forEach((m) => appendMessage(m));
+    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+  }
+
+  showView("chat");
+  connectWs(chatInfo.code, chatInfo.isAnon);
   messageInput.focus();
 }
 
-function connectWebSocket(code) {
+function connectWs(code, isAnon) {
   if (state.ws) state.ws.close();
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const url = `${proto}//${window.location.host}/ws/${encodeURIComponent(code)}?user_id=${encodeURIComponent(state.userId)}&user_name=${encodeURIComponent(state.userName)}`;
+  const query = isAnon
+    ? `anon_id=${encodeURIComponent(state.anonId)}&anon_name=${encodeURIComponent(state.anonName)}`
+    : `token=${encodeURIComponent(state.token)}`;
 
   statusDot.classList.remove("online");
   presenceText.textContent = "Connecting...";
 
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/${encodeURIComponent(code)}?${query}`);
   state.ws = ws;
 
   ws.onopen = () => {
     statusDot.classList.add("online");
-    presenceText.textContent = "Connected";
+    presenceText.textContent = "Online";
   };
 
-  ws.onmessage = (event) => {
-    const payload = JSON.parse(event.data);
+  ws.onmessage = (ev) => {
+    const payload = JSON.parse(ev.data);
     if (payload.type === "message") {
-      appendMessage(payload.message, true);
+      appendMessage(payload.message);
+      messagesContainer.scrollTop = messagesContainer.scrollHeight;
     } else if (payload.type === "presence") {
-      const names = (payload.users || []).map((u) =>
-        u.user_id === state.userId ? `${u.user_name} (You)` : u.user_name
-      );
-      presenceText.textContent = `${payload.count} online · ${names.join(", ")}`;
+      presenceText.textContent = `${payload.count} in chat`;
     } else if (payload.type === "typing") {
-      if (payload.user_id !== state.userId) {
-        if (payload.is_typing) {
-          typingText.textContent = `${payload.user_name} is typing...`;
-          typingIndicator.classList.remove("hidden");
-        } else {
-          typingIndicator.classList.add("hidden");
-        }
+      const myId = isAnon ? state.anonId : state.user?.id;
+      if (payload.client_id !== myId) {
+        typingIndicator.textContent = payload.is_typing ? `${payload.sender_name} is typing...` : "";
+        typingIndicator.classList.toggle("hidden", !payload.is_typing);
       }
     }
   };
 
   ws.onclose = () => {
     statusDot.classList.remove("online");
-    if (state.room && state.room.code === code) {
-      presenceText.textContent = "Reconnecting...";
-      setTimeout(() => {
-        if (state.room && state.room.code === code) connectWebSocket(code);
-      }, 2500);
-    }
   };
 }
 
-leaveRoomBtn.onclick = () => {
-  const ws = state.ws;
-  state.room = null;
-  state.ws = null;
-  if (ws) ws.close();
-  clearPendingImage();
-  typingIndicator.classList.add("hidden");
-  chatView.classList.add("hidden");
-  lobbyView.classList.remove("hidden");
+backBtn.onclick = () => {
+  if (state.ws) { state.ws.close(); state.ws = null; }
+  state.activeChat = null;
+  clearImage();
+  showView(state.user ? "account" : "entry");
 };
 
-copyCodeBtn.onclick = async () => {
-  if (!state.room) return;
-  try {
-    await navigator.clipboard.writeText(state.room.code);
-    showToast(`Copied ${state.room.code}`);
-  } catch {
-    showToast(state.room.code);
-  }
-};
-
-function formatDateLabel(iso) {
-  const d = new Date(iso);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return "Today";
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
-function formatTime(iso) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function renderAllMessages(messages) {
-  messagesContainer.innerHTML = "";
-  state.lastRenderedSender = null;
-  state.lastRenderedDate = null;
-
-  if (!messages.length) {
-    messagesContainer.innerHTML = `
-      <div class="empty-state" id="emptyState">
-        <div class="empty-state-icon">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-          </svg>
-        </div>
-        <h4>Room is ready</h4>
-        <p>Share invite code <strong>${escapeHtml(state.room.code)}</strong> with your friend to start chatting.</p>
-      </div>
-    `;
-    return;
-  }
-
-  messages.forEach((m) => appendMessage(m, false));
-  scrollToBottom(true);
-}
-
-function appendMessage(msg, shouldScroll = true) {
-  const empty = document.getElementById("emptyState");
+function appendMessage(msg) {
+  const empty = messagesContainer.querySelector(".empty-msg");
   if (empty) empty.remove();
 
-  const dateLabel = formatDateLabel(msg.created_at);
-  if (dateLabel !== state.lastRenderedDate) {
-    const div = document.createElement("div");
-    div.className = "date-divider";
-    div.textContent = dateLabel;
-    messagesContainer.appendChild(div);
-    state.lastRenderedDate = dateLabel;
-    state.lastRenderedSender = null;
-  }
-
-  const isSent = msg.sender_id === state.userId;
-  const isGrouped = state.lastRenderedSender === msg.sender_id;
-  state.lastRenderedSender = msg.sender_id;
-  const palette = getSenderPalette(msg.sender_id || msg.sender_name);
+  const myId = state.activeChat?.isAnon ? state.anonId : state.user?.id;
+  const isSent = msg.sender_id === myId;
 
   const row = document.createElement("div");
-  row.className = `msg-row ${isSent ? "sent" : "received"} ${isGrouped ? "grouped" : ""}`;
-
-  const avatar = document.createElement("div");
-  avatar.className = "msg-avatar";
-  avatar.style.background = palette.bg;
-  avatar.textContent = (msg.sender_name || "?").charAt(0).toUpperCase();
+  row.className = `msg-row ${isSent ? "sent" : "received"}`;
 
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble";
 
-  if (!isSent && !isGrouped) {
-    const senderEl = document.createElement("div");
-    senderEl.className = "msg-sender-name";
-    senderEl.style.color = state.theme === "dark" ? palette.nameDark : palette.nameLight;
-    senderEl.textContent = msg.sender_name;
-    bubble.appendChild(senderEl);
+  if (!isSent) {
+    const s = document.createElement("div");
+    s.className = "msg-sender";
+    s.textContent = msg.sender_name;
+    bubble.appendChild(s);
   }
 
   if (msg.image_data) {
     const img = document.createElement("img");
     img.className = "msg-image";
     img.src = msg.image_data;
-    img.alt = "Shared photo";
-    img.loading = "lazy";
     img.onclick = () => openLightbox(msg.image_data);
     bubble.appendChild(img);
   }
 
   if (msg.content) {
-    const textEl = document.createElement("div");
-    textEl.className = "msg-text";
-    textEl.textContent = msg.content;
-    bubble.appendChild(textEl);
+    const txt = document.createElement("div");
+    txt.className = "msg-text";
+    txt.textContent = msg.content;
+    bubble.appendChild(txt);
   }
 
-  const footer = document.createElement("div");
-  footer.className = "msg-footer";
+  const tm = document.createElement("span");
+  tm.className = "msg-time";
+  tm.textContent = new Date(msg.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  bubble.appendChild(tm);
 
-  const timeEl = document.createElement("span");
-  timeEl.className = "msg-time";
-  timeEl.textContent = formatTime(msg.created_at);
-  footer.appendChild(timeEl);
-
-  if (isSent) {
-    const check = document.createElement("span");
-    check.className = "msg-check";
-    check.textContent = "✓✓";
-    footer.appendChild(check);
-  }
-
-  bubble.appendChild(footer);
-  row.appendChild(avatar);
   row.appendChild(bubble);
   messagesContainer.appendChild(row);
-
-  if (shouldScroll) {
-    scrollToBottom(isSent);
-  }
 }
 
-function scrollToBottom(force = false) {
-  const distanceFromBottom =
-    messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight;
-  if (force || distanceFromBottom < 180) {
-    messagesContainer.scrollTop = messagesContainer.scrollHeight;
-    scrollBottomBtn.classList.add("hidden");
-  } else {
-    scrollBottomBtn.classList.remove("hidden");
-  }
-}
-
-messagesContainer.addEventListener("scroll", () => {
-  const distanceFromBottom =
-    messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight;
-  scrollBottomBtn.classList.toggle("hidden", distanceFromBottom < 140);
-});
-scrollBottomBtn.onclick = () => scrollToBottom(true);
-
-function compressImageFile(file) {
+function compressImage(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image"));
     reader.onload = (e) => {
       const img = new Image();
-      img.onerror = () => reject(new Error("Invalid image file"));
       img.onload = () => {
-        const maxDim = 1080;
+        const max = 1080;
         let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
+        if (width > max || height > max) {
+          if (width > height) { height = Math.round((height * max) / width); width = max; }
+          else { width = Math.round((width * max) / height); height = max; }
         }
         const canvas = document.createElement("canvas");
         canvas.width = width;
@@ -489,106 +433,64 @@ function compressImageFile(file) {
         canvas.getContext("2d").drawImage(img, 0, 0, width, height);
         resolve(canvas.toDataURL("image/jpeg", 0.82));
       };
+      img.onerror = () => reject(new Error("Invalid image"));
       img.src = e.target.result;
     };
+    reader.onerror = () => reject(new Error("Read error"));
     reader.readAsDataURL(file);
   });
 }
 
-async function handleSelectedImage(file) {
-  if (!file || !file.type.startsWith("image/")) {
-    showToast("Please select a valid image file");
-    return;
-  }
-  try {
-    const dataUrl = await compressImageFile(file);
-    state.pendingImageData = dataUrl;
-    imagePreviewImg.src = dataUrl;
-    imagePreviewBar.classList.remove("hidden");
-    messageInput.focus();
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
 attachImageBtn.onclick = () => imageFileInput.click();
-imageFileInput.onchange = (e) => {
-  if (e.target.files && e.target.files[0]) {
-    handleSelectedImage(e.target.files[0]);
-  }
+imageFileInput.onchange = async (e) => {
+  const file = e.target.files?.[0];
+  if (!file || !file.type.startsWith("image/")) return;
+  state.pendingImageData = await compressImage(file);
+  imagePreviewImg.src = state.pendingImageData;
+  imagePreviewBar.classList.remove("hidden");
 };
 
-messageInput.addEventListener("paste", (e) => {
-  const items = e.clipboardData?.items || [];
-  for (const item of items) {
-    if (item.type.startsWith("image/")) {
-      e.preventDefault();
-      handleSelectedImage(item.getAsFile());
-      break;
-    }
-  }
-});
-
-function clearPendingImage() {
+function clearImage() {
   state.pendingImageData = "";
   imageFileInput.value = "";
   imagePreviewImg.src = "";
   imagePreviewBar.classList.add("hidden");
 }
-removeImageBtn.onclick = clearPendingImage;
+removeImageBtn.onclick = clearImage;
 
 function sendMessage() {
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-    showToast("Connecting to room... try again in a second");
-    return;
-  }
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return showToast("Not connected yet");
   const content = messageInput.value.trim();
-  const imageData = state.pendingImageData;
-  if (!content && !imageData) return;
+  const image_data = state.pendingImageData;
+  if (!content && !image_data) return;
 
-  state.ws.send(
-    JSON.stringify({
-      type: "message",
-      content,
-      image_data: imageData,
-    })
-  );
-
+  state.ws.send(JSON.stringify({ type: "message", content, image_data }));
   messageInput.value = "";
   messageInput.style.height = "auto";
-  clearPendingImage();
-  sendTypingSignal(false);
+  clearImage();
+  state.ws.send(JSON.stringify({ type: "typing", is_typing: false }));
 }
 
 sendBtn.onclick = sendMessage;
-
+messageInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
 messageInput.addEventListener("input", () => {
   messageInput.style.height = "auto";
-  messageInput.style.height = `${Math.min(messageInput.scrollHeight, 120)}px`;
-
-  if (!state.isTyping) sendTypingSignal(true);
-  clearTimeout(state.typingTimeout);
-  state.typingTimeout = setTimeout(() => sendTypingSignal(false), 1400);
-});
-
-messageInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    sendMessage();
-  }
-});
-
-function sendTypingSignal(isTyping) {
-  state.isTyping = isTyping;
+  messageInput.style.height = `${Math.min(messageInput.scrollHeight, 110)}px`;
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify({ type: "typing", is_typing: isTyping }));
+    state.ws.send(JSON.stringify({ type: "typing", is_typing: true }));
+    clearTimeout(state.typingTimer);
+    state.typingTimer = setTimeout(() => {
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(JSON.stringify({ type: "typing", is_typing: false }));
+      }
+    }, 1200);
   }
+});
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+initSession();
