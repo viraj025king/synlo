@@ -41,159 +41,230 @@
   <div class="ambient-glow glow-2"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <!-- IMAGE LIGHTBOX -->
   <div id="lightbox" class="lightbox hidden" onclick="closeLightbox(event)">
     <button class="lightbox-close" onclick="closeLightbox(event)" aria-label="Close">✕</button>
     <img id="lightboxImg" src="" alt="Preview" />
   </div>
 
-  <!-- START / LOGIN / ANONYMOUS ENTRY VIEW -->
-  <main id="entryView" class="lobby-shell hidden">
-    <header class="lobby-topbar">
-      <div class="brand">
-        <div class="brand-mark">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
-            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-            <circle cx="12" cy="12" r="2.8" fill="currentColor"/>
-          </svg>
+  <!-- ANONYMOUS ROOM MODAL (ACCESSIBLE FROM ANYWHERE) -->
+  <div id="anonModal" class="modal-backdrop hidden" onclick="closeAnonModal(event)">
+    <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <div>
+          <h3>Anonymous Private Room</h3>
+          <p>Chat without adding to your saved friends list.</p>
         </div>
-        <span class="brand-name">Synlo</span>
+        <button id="closeAnonModalBtn" class="icon-btn sm" type="button" aria-label="Close">✕</button>
       </div>
-      <button id="themeToggleEntry" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
-    </header>
+      <div class="stack-form">
+        <div class="field-group">
+          <label for="modalAnonAlias">Temporary Nickname <span class="opt-label">(optional)</span></label>
+          <input id="modalAnonAlias" type="text" maxlength="24" placeholder="Anonymous" />
+        </div>
+        <div class="field-group">
+          <label for="modalAnonCode">Room Code <span class="opt-label">(leave blank to generate)</span></label>
+          <input id="modalAnonCode" class="mono-input" type="text" maxlength="9" placeholder="XXXX-XXXX" />
+        </div>
+        <button id="modalStartAnonBtn" type="button" class="btn btn-primary">Enter Anonymous Room</button>
+      </div>
+    </div>
+  </div>
 
-    <section class="lobby-card">
-      <div class="hero-copy">
-        <h1>Saved friends or anonymous chat.</h1>
-        <p>Log in for permanent friend chats, or jump into an anonymous room.</p>
+  <!-- AUTH / GUEST ENTRY VIEW (WHEN LOGGED OUT & NOT IN ANON CHAT) -->
+  <main id="entryView" class="entry-shell hidden">
+    <div class="entry-container">
+      <div class="entry-showcase">
+        <div class="brand">
+          <div class="brand-mark">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+              <circle cx="12" cy="12" r="2.8" fill="currentColor"/>
+            </svg>
+          </div>
+          <span class="brand-name">Synlo</span>
+        </div>
+
+        <div class="showcase-body">
+          <span class="pill-tag">REAL-TIME PRIVATE MESSAGING</span>
+          <h1>Your permanent friend list, plus instant anonymous rooms.</h1>
+          <p>Sign in once to keep your friends and conversations synced across laptop and Android, or spin up a code-locked anonymous room in one tap.</p>
+          <div class="feature-pills">
+            <span>⚡ Live WebSocket sync</span>
+            <span>🖼️ Cross-device photos</span>
+            <span>🔒 Saved &amp; Anonymous modes</span>
+          </div>
+        </div>
       </div>
 
-      <div class="segmented-tabs">
-        <button id="tabLogin" class="seg-tab active" type="button">Log In</button>
-        <button id="tabSignup" class="seg-tab" type="button">Sign Up</button>
-        <button id="tabAnon" class="seg-tab" type="button">Anonymous</button>
-      </div>
+      <section class="lobby-card">
+        <div class="card-topbar">
+          <div class="brand mobile-only-brand">
+            <div class="brand-mark sm">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+                <circle cx="12" cy="12" r="2.8" fill="currentColor"/>
+              </svg>
+            </div>
+            <span class="brand-name">Synlo</span>
+          </div>
+          <button id="themeToggleEntry" class="icon-btn sm" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
+        </div>
 
-      <form id="loginForm" class="stack-form">
-        <div class="field-group">
-          <label for="loginUser">Username</label>
-          <input id="loginUser" type="text" maxlength="24" placeholder="your_username" required />
+        <div class="segmented-tabs">
+          <button id="tabLogin" class="seg-tab active" type="button">Log In</button>
+          <button id="tabSignup" class="seg-tab" type="button">Sign Up</button>
+          <button id="tabAnon" class="seg-tab" type="button">Anonymous</button>
         </div>
-        <div class="field-group">
-          <label for="loginPass">Password</label>
-          <input id="loginPass" type="password" placeholder="Your password" required />
-        </div>
-        <button type="submit" class="btn btn-primary">Log In</button>
-      </form>
 
-      <form id="signupForm" class="stack-form hidden">
-        <div class="field-group">
-          <label for="signupUser">Username</label>
-          <input id="signupUser" type="text" maxlength="24" placeholder="choose_username" required />
-        </div>
-        <div class="field-group">
-          <label for="signupName">Display Name</label>
-          <input id="signupName" type="text" maxlength="24" placeholder="Your name" />
-        </div>
-        <div class="field-group">
-          <label for="signupPass">Password</label>
-          <input id="signupPass" type="password" minlength="6" placeholder="At least 6 characters" required />
-        </div>
-        <button type="submit" class="btn btn-primary">Create Account</button>
-      </form>
+        <form id="loginForm" class="stack-form">
+          <div class="field-group">
+            <label for="loginUser">Username</label>
+            <input id="loginUser" type="text" maxlength="24" placeholder="your_username" required />
+          </div>
+          <div class="field-group">
+            <label for="loginPass">Password</label>
+            <input id="loginPass" type="password" placeholder="Your password" required />
+          </div>
+          <button type="submit" class="btn btn-primary">Log In</button>
+        </form>
 
-      <div id="anonPanel" class="stack-form hidden">
-        <div class="field-group">
-          <label for="anonAlias">Anonymous Nickname <span class="opt-label">(optional)</span></label>
-          <input id="anonAlias" type="text" maxlength="24" placeholder="Anonymous" />
+        <form id="signupForm" class="stack-form hidden">
+          <div class="field-group">
+            <label for="signupUser">Username</label>
+            <input id="signupUser" type="text" maxlength="24" placeholder="choose_username" required />
+          </div>
+          <div class="field-group">
+            <label for="signupName">Display Name</label>
+            <input id="signupName" type="text" maxlength="24" placeholder="Your name" />
+          </div>
+          <div class="field-group">
+            <label for="signupPass">Password</label>
+            <input id="signupPass" type="password" minlength="6" placeholder="At least 6 characters" required />
+          </div>
+          <button type="submit" class="btn btn-primary">Create Account</button>
+        </form>
+
+        <div id="anonPanel" class="stack-form hidden">
+          <div class="field-group">
+            <label for="anonAlias">Anonymous Nickname <span class="opt-label">(optional)</span></label>
+            <input id="anonAlias" type="text" maxlength="24" placeholder="Anonymous" />
+          </div>
+          <div class="field-group">
+            <label for="anonCode">Private Room Code <span class="opt-label">(leave blank to generate)</span></label>
+            <input id="anonCode" class="mono-input" type="text" maxlength="9" placeholder="XXXX-XXXX" />
+          </div>
+          <button id="startAnonBtn" type="button" class="btn btn-primary">Open Anonymous Chat</button>
         </div>
-        <div class="field-group">
-          <label for="anonCode">Private Room Code <span class="opt-label">(leave blank to generate)</span></label>
-          <input id="anonCode" class="mono-input" type="text" maxlength="9" placeholder="XXXX-XXXX" />
-        </div>
-        <button id="startAnonBtn" type="button" class="btn btn-primary">Open Anonymous Chat</button>
-      </div>
-    </section>
+      </section>
+    </div>
   </main>
 
-  <!-- ACCOUNT FRIENDS HUB -->
-  <main id="accountView" class="lobby-shell hidden">
-    <header class="lobby-topbar">
-      <div class="brand">
-        <div class="brand-mark">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
-            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-            <circle cx="12" cy="12" r="2.8" fill="currentColor"/>
-          </svg>
+  <!-- ADAPTIVE WORKSPACE: FULL-SCREEN SPLIT ON LAPTOP, COMPACT SINGLE-PANE ON ANDROID -->
+  <div id="workspaceView" class="workspace-shell hidden">
+    <!-- LEFT SIDEBAR (FRIENDS, ADD FRIEND, ACCOUNT, QUICK ANON) -->
+    <aside id="sidebarPane" class="sidebar-pane">
+      <header class="sidebar-header">
+        <div class="brand">
+          <div class="brand-mark sm">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+              <circle cx="12" cy="12" r="2.8" fill="currentColor"/>
+            </svg>
+          </div>
+          <span class="brand-name">Synlo</span>
         </div>
-        <span class="brand-name">Synlo</span>
-      </div>
-      <div class="topbar-actions">
-        <button id="quickAnonBtn" class="mini-btn" type="button">Anonymous Chat</button>
-        <button id="themeToggleAccount" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
-        <button id="logoutBtn" class="icon-btn" title="Log out" aria-label="Log out">⎋</button>
-      </div>
-    </header>
+        <div class="topbar-actions">
+          <button id="openAnonModalBtn" class="mini-btn" type="button" title="Start anonymous room">Anon Room</button>
+          <button id="themeToggleWorkspace" class="icon-btn sm" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
+        </div>
+      </header>
 
-    <section class="lobby-card">
-      <div class="account-banner">
-        <div>
+      <div class="profile-strip">
+        <div id="meAvatar" class="avatar-circle">U</div>
+        <div class="profile-meta">
           <div id="meDisplayName" class="me-name">User</div>
           <div id="meHandle" class="me-handle">@user</div>
         </div>
+        <button id="logoutBtn" class="icon-btn sm danger-hover" title="Log out" aria-label="Log out">⎋</button>
       </div>
 
-      <form id="addFriendForm" class="inline-row">
+      <form id="addFriendForm" class="add-friend-bar">
         <input id="friendUsernameInput" type="text" maxlength="24" placeholder="Add friend by @username..." required />
-        <button type="submit" class="btn btn-primary compact-btn">Save Friend</button>
+        <button type="submit" class="btn btn-primary compact-btn" title="Save Friend">+</button>
       </form>
 
       <div class="section-head">
         <span>Saved Friends</span>
         <span id="friendCount" class="mono-tag">0</span>
       </div>
-      <div id="friendsList" class="friends-list"></div>
-    </section>
-  </main>
 
-  <!-- CHAT VIEW -->
-  <section id="chatView" class="chat-shell hidden">
-    <header class="chat-header">
-      <div class="chat-header-left">
-        <button id="backBtn" class="icon-btn" title="Back" aria-label="Back">←</button>
-        <div>
-          <div class="room-title-row">
-            <h2 id="chatTitle">Chat</h2>
-            <span id="chatBadge" class="code-pill">SAVED</span>
-          </div>
-          <div class="presence-row">
-            <span id="statusDot" class="status-dot"></span>
-            <span id="presenceText">Connecting...</span>
-          </div>
+      <div id="friendsList" class="friends-list"></div>
+    </aside>
+
+    <!-- RIGHT PANE: DESKTOP EMPTY STATE + ACTIVE CHAT -->
+    <main id="chatPane" class="chat-pane">
+      <!-- DESKTOP WELCOME PLACEHOLDER WHEN NO CHAT IS OPEN -->
+      <div id="desktopEmptyState" class="desktop-empty">
+        <div class="empty-emblem">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <circle cx="12" cy="12" r="3" fill="currentColor"/>
+          </svg>
+        </div>
+        <h2>Select a friend to start chatting</h2>
+        <p>Pick anyone from your saved friends list on the left, or launch an anonymous private room with a shareable code.</p>
+        <div class="empty-actions">
+          <button id="emptyFocusFriendBtn" class="btn btn-secondary" type="button">Add a Friend</button>
+          <button id="emptyOpenAnonBtn" class="btn btn-primary" type="button">Open Anonymous Room</button>
         </div>
       </div>
-      <button id="themeToggleChat" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
-    </header>
 
-    <div id="messagesContainer" class="messages-feed"></div>
+      <!-- ACTIVE CONVERSATION -->
+      <section id="activeChatBox" class="active-chat hidden">
+        <header class="chat-header">
+          <div class="chat-header-left">
+            <button id="backBtn" class="icon-btn sm mobile-back-btn" title="Back" aria-label="Back">←</button>
+            <div id="chatAvatar" class="avatar-circle sm">S</div>
+            <div>
+              <div class="room-title-row">
+                <h2 id="chatTitle">Chat</h2>
+                <button id="chatBadge" class="code-pill" type="button" title="Click to copy">SAVED</button>
+              </div>
+              <div class="presence-row">
+                <span id="statusDot" class="status-dot"></span>
+                <span id="presenceText">Connecting...</span>
+              </div>
+            </div>
+          </div>
+          <div class="chat-header-right">
+            <button id="copyRoomBtn" class="mini-btn hidden" type="button">Copy Code</button>
+            <button id="themeToggleChat" class="icon-btn sm mobile-only-btn" title="Toggle theme" aria-label="Toggle theme">☀/☾</button>
+          </div>
+        </header>
 
-    <div id="typingIndicator" class="typing-bar hidden">
-      <span id="typingText">typing...</span>
-    </div>
+        <div id="messagesContainer" class="messages-feed"></div>
 
-    <footer class="composer-wrap">
-      <div id="imagePreviewBar" class="image-preview-bar hidden">
-        <img id="imagePreviewImg" src="" alt="Preview" />
-        <span class="preview-label">Photo ready</span>
-        <button id="removeImageBtn" class="remove-img-btn" type="button">✕</button>
-      </div>
-      <div class="composer-box">
-        <input id="imageFileInput" type="file" accept="image/*" class="hidden" />
-        <button id="attachImageBtn" class="attach-btn" type="button" title="Send photo">📷</button>
-        <textarea id="messageInput" rows="1" placeholder="Write a message..." maxlength="4000"></textarea>
-        <button id="sendBtn" class="send-btn" type="button" title="Send">➤</button>
-      </div>
-    </footer>
-  </section>
+        <div id="typingIndicator" class="typing-bar hidden">
+          <span id="typingText">typing...</span>
+        </div>
+
+        <footer class="composer-wrap">
+          <div id="imagePreviewBar" class="image-preview-bar hidden">
+            <img id="imagePreviewImg" src="" alt="Preview" />
+            <span class="preview-label">Photo ready to send</span>
+            <button id="removeImageBtn" class="remove-img-btn" type="button">✕</button>
+          </div>
+          <div class="composer-box">
+            <input id="imageFileInput" type="file" accept="image/*" class="hidden" />
+            <button id="attachImageBtn" class="attach-btn" type="button" title="Send photo">📷</button>
+            <textarea id="messageInput" rows="1" placeholder="Write a message..." maxlength="4000"></textarea>
+            <button id="sendBtn" class="send-btn" type="button" title="Send">➤</button>
+          </div>
+        </footer>
+      </section>
+    </main>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

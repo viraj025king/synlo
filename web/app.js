@@ -19,8 +19,10 @@ const bootStageLabel = document.getElementById("bootStageLabel");
 const bootPercent = document.getElementById("bootPercent");
 
 const entryView = document.getElementById("entryView");
-const accountView = document.getElementById("accountView");
-const chatView = document.getElementById("chatView");
+const workspaceView = document.getElementById("workspaceView");
+const sidebarPane = document.getElementById("sidebarPane");
+const desktopEmptyState = document.getElementById("desktopEmptyState");
+const activeChatBox = document.getElementById("activeChatBox");
 
 const tabLogin = document.getElementById("tabLogin");
 const tabSignup = document.getElementById("tabSignup");
@@ -38,18 +40,29 @@ const anonAlias = document.getElementById("anonAlias");
 const anonCode = document.getElementById("anonCode");
 const startAnonBtn = document.getElementById("startAnonBtn");
 
+const anonModal = document.getElementById("anonModal");
+const openAnonModalBtn = document.getElementById("openAnonModalBtn");
+const closeAnonModalBtn = document.getElementById("closeAnonModalBtn");
+const modalAnonAlias = document.getElementById("modalAnonAlias");
+const modalAnonCode = document.getElementById("modalAnonCode");
+const modalStartAnonBtn = document.getElementById("modalStartAnonBtn");
+const emptyFocusFriendBtn = document.getElementById("emptyFocusFriendBtn");
+const emptyOpenAnonBtn = document.getElementById("emptyOpenAnonBtn");
+
+const meAvatar = document.getElementById("meAvatar");
 const meDisplayName = document.getElementById("meDisplayName");
 const meHandle = document.getElementById("meHandle");
 const addFriendForm = document.getElementById("addFriendForm");
 const friendUsernameInput = document.getElementById("friendUsernameInput");
 const friendCount = document.getElementById("friendCount");
 const friendsList = document.getElementById("friendsList");
-const quickAnonBtn = document.getElementById("quickAnonBtn");
 const logoutBtn = document.getElementById("logoutBtn");
 
 const backBtn = document.getElementById("backBtn");
+const chatAvatar = document.getElementById("chatAvatar");
 const chatTitle = document.getElementById("chatTitle");
 const chatBadge = document.getElementById("chatBadge");
+const copyRoomBtn = document.getElementById("copyRoomBtn");
 const statusDot = document.getElementById("statusDot");
 const presenceText = document.getElementById("presenceText");
 const messagesContainer = document.getElementById("messagesContainer");
@@ -83,11 +96,11 @@ async function waitForServerBoot() {
       if (res.ok) {
         const data = await res.json();
         setBootStage(2, 68, `Connected (${data.storage || "ready"})...`);
-        await new Promise((r) => setTimeout(r, 240));
-        setBootStage(3, 100, "Launching Synlo interface...");
         await new Promise((r) => setTimeout(r, 220));
+        setBootStage(3, 100, "Launching Synlo interface...");
+        await new Promise((r) => setTimeout(r, 200));
         bootOverlay.classList.add("fade-out");
-        setTimeout(() => bootOverlay.classList.add("hidden"), 380);
+        setTimeout(() => bootOverlay.classList.add("hidden"), 360);
         return;
       }
     } catch {
@@ -101,7 +114,7 @@ async function waitForServerBoot() {
     await new Promise((r) => setTimeout(r, 1200));
   }
   bootOverlay.classList.add("fade-out");
-  setTimeout(() => bootOverlay.classList.add("hidden"), 380);
+  setTimeout(() => bootOverlay.classList.add("hidden"), 360);
 }
 
 function applyTheme(theme) {
@@ -111,8 +124,9 @@ function applyTheme(theme) {
 }
 applyTheme(state.theme);
 
-["themeToggleEntry", "themeToggleAccount", "themeToggleChat"].forEach((id) => {
-  document.getElementById(id).onclick = () => applyTheme(state.theme === "dark" ? "light" : "dark");
+["themeToggleEntry", "themeToggleWorkspace", "themeToggleChat"].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) el.onclick = () => applyTheme(state.theme === "dark" ? "light" : "dark");
 });
 
 let toastTimer;
@@ -121,7 +135,7 @@ function showToast(msg) {
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2300);
 }
 
 function openLightbox(src) {
@@ -133,6 +147,28 @@ window.closeLightbox = (e) => {
     document.getElementById("lightbox").classList.add("hidden");
   }
 };
+
+function openAnonModal() {
+  modalAnonAlias.value = state.user ? state.user.display_name : "";
+  modalAnonCode.value = "";
+  anonModal.classList.remove("hidden");
+}
+window.closeAnonModal = (e) => {
+  if (!e || e.target.id === "anonModal") anonModal.classList.add("hidden");
+};
+openAnonModalBtn.onclick = openAnonModal;
+closeAnonModalBtn.onclick = () => anonModal.classList.add("hidden");
+emptyOpenAnonBtn.onclick = openAnonModal;
+emptyFocusFriendBtn.onclick = () => friendUsernameInput.focus();
+
+function formatRoomCodeInput(inputEl) {
+  inputEl.addEventListener("input", () => {
+    const raw = inputEl.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
+    inputEl.value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+  });
+}
+formatRoomCodeInput(anonCode);
+formatRoomCodeInput(modalAnonCode);
 
 function selectEntryTab(tab) {
   tabLogin.classList.toggle("active", tab === "login");
@@ -146,64 +182,84 @@ tabLogin.onclick = () => selectEntryTab("login");
 tabSignup.onclick = () => selectEntryTab("signup");
 tabAnon.onclick = () => selectEntryTab("anon");
 
-anonCode.addEventListener("input", () => {
-  const raw = anonCode.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
-  anonCode.value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
-});
-
 function headers() {
   return { "Content-Type": "application/json", Authorization: `Bearer ${state.token}` };
 }
 
-function showView(viewName) {
-  entryView.classList.toggle("hidden", viewName !== "entry");
-  accountView.classList.toggle("hidden", viewName !== "account");
-  chatView.classList.toggle("hidden", viewName !== "chat");
+function initials(name) {
+  const clean = (name || "S").trim();
+  return clean ? clean[0].toUpperCase() : "S";
+}
+
+function showWorkspace(hasAccount) {
+  entryView.classList.add("hidden");
+  workspaceView.classList.remove("hidden");
+  sidebarPane.classList.toggle("hidden", !hasAccount);
+  workspaceView.style.gridTemplateColumns = hasAccount ? "" : "1fr";
+}
+
+function showEntry() {
+  if (state.ws) { state.ws.close(); state.ws = null; }
+  state.activeChat = null;
+  workspaceView.classList.remove("mobile-chat-open");
+  workspaceView.classList.add("hidden");
+  entryView.classList.remove("hidden");
 }
 
 function renderFriends() {
   friendCount.textContent = String(state.friends.length);
   if (!state.friends.length) {
-    friendsList.innerHTML = `<div class="empty-msg">No saved friends yet. Add a friend by @username above.</div>`;
+    friendsList.innerHTML = `<div class="empty-msg">No saved friends yet.<br/>Add a friend by @username above.</div>`;
     return;
   }
   friendsList.innerHTML = "";
   state.friends.forEach((f) => {
+    const isActive = state.activeChat && state.activeChat.code === f.dm_room_code;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "friend-card";
+    btn.className = `friend-card${isActive ? " active" : ""}`;
     btn.innerHTML = `
-      <div>
-        <div><strong>${escapeHtml(f.display_name)}</strong></div>
+      <div class="avatar-circle sm">${escapeHtml(initials(f.display_name))}</div>
+      <div class="friend-info">
+        <div class="friend-title">${escapeHtml(f.display_name)}</div>
         <div class="friend-sub">@${escapeHtml(f.username)}</div>
       </div>
-      <span class="friend-open">Chat →</span>
+      <span class="friend-open">Open</span>
     `;
     btn.onclick = () => openFriendChat(f);
     friendsList.appendChild(btn);
   });
 }
 
+function bindAccountUI() {
+  meAvatar.textContent = initials(state.user.display_name);
+  meDisplayName.textContent = state.user.display_name;
+  meHandle.textContent = `@${state.user.username}`;
+  renderFriends();
+  showWorkspace(true);
+  if (!state.activeChat) {
+    desktopEmptyState.classList.remove("hidden");
+    activeChatBox.classList.add("hidden");
+  }
+}
+
 async function initSession() {
   await waitForServerBoot();
   if (!state.token) {
-    showView("entry");
+    showEntry();
     return;
   }
   const res = await fetch("/api/auth/me", { headers: headers() });
   if (!res.ok) {
     localStorage.removeItem("synlo_token");
     state.token = "";
-    showView("entry");
+    showEntry();
     return;
   }
   const data = await res.json();
   state.user = data.user;
   state.friends = data.friends || [];
-  meDisplayName.textContent = state.user.display_name;
-  meHandle.textContent = `@${state.user.username}`;
-  renderFriends();
-  showView("account");
+  bindAccountUI();
 }
 
 loginForm.addEventListener("submit", async (e) => {
@@ -220,10 +276,7 @@ loginForm.addEventListener("submit", async (e) => {
   state.friends = data.friends || [];
   localStorage.setItem("synlo_token", data.token);
   loginPass.value = "";
-  meDisplayName.textContent = state.user.display_name;
-  meHandle.textContent = `@${state.user.username}`;
-  renderFriends();
-  showView("account");
+  bindAccountUI();
 });
 
 signupForm.addEventListener("submit", async (e) => {
@@ -244,10 +297,7 @@ signupForm.addEventListener("submit", async (e) => {
   state.friends = data.friends || [];
   localStorage.setItem("synlo_token", data.token);
   signupPass.value = "";
-  meDisplayName.textContent = state.user.display_name;
-  meHandle.textContent = `@${state.user.username}`;
-  renderFriends();
-  showView("account");
+  bindAccountUI();
 });
 
 addFriendForm.addEventListener("submit", async (e) => {
@@ -263,6 +313,7 @@ addFriendForm.addEventListener("submit", async (e) => {
   friendUsernameInput.value = "";
   renderFriends();
   showToast("Friend saved");
+  if (data.friend) openFriendChat(data.friend);
 });
 
 logoutBtn.onclick = async () => {
@@ -271,30 +322,30 @@ logoutBtn.onclick = async () => {
   state.token = "";
   state.user = null;
   state.friends = [];
-  showView("entry");
+  showEntry();
 };
 
-quickAnonBtn.onclick = () => {
-  selectEntryTab("anon");
-  showView("entry");
-};
-
-startAnonBtn.onclick = async () => {
-  state.anonName = (anonAlias.value.trim() || "Anonymous").slice(0, 24);
+async function launchAnonymousChat(aliasVal, codeVal) {
+  state.anonName = (aliasVal.trim() || "Anonymous").slice(0, 24);
   const res = await fetch("/api/anon-room", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: anonCode.value.trim().toUpperCase() }),
+    body: JSON.stringify({ code: codeVal.trim().toUpperCase() }),
   });
   const data = await res.json();
   if (!res.ok) return showToast(data.detail || "Could not open anonymous chat");
+  anonModal.classList.add("hidden");
+  showWorkspace(Boolean(state.user));
   enterChat({
     code: data.room.code,
-    title: `Anon · ${data.room.code}`,
-    badge: "ANONYMOUS",
+    title: "Anonymous Room",
+    badge: data.room.code,
     isAnon: true,
   }, data.messages || []);
-};
+}
+
+startAnonBtn.onclick = () => launchAnonymousChat(anonAlias.value, anonCode.value);
+modalStartAnonBtn.onclick = () => launchAnonymousChat(modalAnonAlias.value, modalAnonCode.value);
 
 async function openFriendChat(friend) {
   const res = await fetch(`/api/chats/${encodeURIComponent(friend.dm_room_code)}/messages`);
@@ -305,12 +356,15 @@ async function openFriendChat(friend) {
     badge: `@${friend.username}`,
     isAnon: false,
   }, data.messages || []);
+  renderFriends();
 }
 
 function enterChat(chatInfo, history) {
   state.activeChat = chatInfo;
+  chatAvatar.textContent = initials(chatInfo.title);
   chatTitle.textContent = chatInfo.title;
   chatBadge.textContent = chatInfo.badge;
+  copyRoomBtn.classList.toggle("hidden", !chatInfo.isAnon);
   messagesContainer.innerHTML = "";
 
   if (!history.length) {
@@ -320,10 +374,23 @@ function enterChat(chatInfo, history) {
     messagesContainer.scrollTop = messagesContainer.scrollHeight;
   }
 
-  showView("chat");
+  desktopEmptyState.classList.add("hidden");
+  activeChatBox.classList.remove("hidden");
+  workspaceView.classList.add("mobile-chat-open");
+
   connectWs(chatInfo.code, chatInfo.isAnon);
   messageInput.focus();
 }
+
+function copyActiveRoomCode() {
+  if (!state.activeChat?.isAnon) return;
+  navigator.clipboard?.writeText(state.activeChat.code);
+  showToast(`Copied code ${state.activeChat.code}`);
+}
+copyRoomBtn.onclick = copyActiveRoomCode;
+chatBadge.onclick = () => {
+  if (state.activeChat?.isAnon) copyActiveRoomCode();
+};
 
 function connectWs(code, isAnon) {
   if (state.ws) state.ws.close();
@@ -368,7 +435,14 @@ backBtn.onclick = () => {
   if (state.ws) { state.ws.close(); state.ws = null; }
   state.activeChat = null;
   clearImage();
-  showView(state.user ? "account" : "entry");
+  workspaceView.classList.remove("mobile-chat-open");
+  if (state.user) {
+    activeChatBox.classList.add("hidden");
+    desktopEmptyState.classList.remove("hidden");
+    renderFriends();
+  } else {
+    showEntry();
+  }
 };
 
 function appendMessage(msg) {
