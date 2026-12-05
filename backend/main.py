@@ -48,7 +48,7 @@ class AddFriendRequest(BaseModel):
 
 class UnseenActionRequest(BaseModel):
     sender_id: str
-    action: str  # "save" | "dismiss" | "block"
+    action: str
 
 
 class AnonymousRoomRequest(BaseModel):

@@ -10,7 +10,6 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <!-- GAME-LIKE SERVER BOOT / COLD-START LOADING OVERLAY -->
   <div id="bootOverlay" class="boot-overlay" aria-live="polite">
     <div class="boot-card">
       <div class="boot-badge">SYNLO // NODE BOOT</div>
@@ -25,11 +24,9 @@
       </div>
       <h1 class="boot-title">Starting Synlo Server</h1>
       <p id="bootStatusText" class="boot-sub">Spinning up compute node...</p>
-
       <div class="boot-meter">
         <div id="bootProgressBar" class="boot-meter-fill"></div>
       </div>
-
       <div class="boot-meta">
         <span id="bootStageLabel">STAGE 01 / 03</span>
         <span id="bootPercent">18%</span>
@@ -41,13 +38,11 @@
   <div class="ambient-glow glow-2"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <!-- IMAGE LIGHTBOX -->
   <div id="lightbox" class="lightbox hidden" onclick="closeLightbox(event)">
     <button class="lightbox-close" onclick="closeLightbox(event)" aria-label="Close">✕</button>
     <img id="lightboxImg" src="" alt="Preview" />
   </div>
 
-  <!-- ANONYMOUS ROOM MODAL -->
   <div id="anonModal" class="modal-backdrop hidden" onclick="closeAnonModal(event)">
     <div class="modal-card" onclick="event.stopPropagation()">
       <div class="modal-head">
@@ -71,7 +66,6 @@
     </div>
   </div>
 
-  <!-- AUTH / GUEST ENTRY VIEW -->
   <main id="entryView" class="entry-shell hidden">
     <div class="entry-container">
       <div class="entry-showcase">
@@ -160,7 +154,6 @@
     </div>
   </main>
 
-  <!-- ADAPTIVE WORKSPACE: FULL-SCREEN SPLIT ON LAPTOP, COMPACT SINGLE-PANE ON ANDROID -->
   <div id="workspaceView" class="workspace-shell hidden">
     <aside id="sidebarPane" class="sidebar-pane">
       <header class="sidebar-header">
@@ -244,7 +237,6 @@
           </div>
         </header>
 
-        <!-- UNKNOWN / UNSEEN CHAT DECISION BANNER -->
         <div id="unseenActionBar" class="unseen-action-bar hidden">
           <div class="unseen-banner-copy">
             <strong>Unknown chat</strong>

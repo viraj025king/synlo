@@ -263,28 +263,6 @@ def ensure_room(code: str, name: str, is_anonymous: bool = False, created_by: st
     return dict(row)
 
 
-def is_blocked(user_id: str, other_user_id: str) -> bool:
-    conn = _DB()
-    conn.execute(
-        "SELECT 1 FROM blocked_users WHERE (user_id = ? AND blocked_user_id = ?) OR (user_id = ? AND blocked_user_id = ?)",
-        (user_id, other_user_id, other_user_id, user_id),
-    )
-    row = conn.cur.fetchone()
-    conn.close()
-    return bool(row)
-
-
-def is_saved_friend(user_id: str, other_user_id: str) -> bool:
-    conn = _DB()
-    conn.execute(
-        "SELECT 1 FROM friends WHERE user_id = ? AND friend_user_id = ?",
-        (user_id, other_user_id),
-    )
-    row = conn.cur.fetchone()
-    conn.close()
-    return bool(row)
-
-
 def add_friend_chat(user_id: str, friend_username: str):
     clean_friend = friend_username.strip().lower().lstrip("@")
     if not clean_friend:
