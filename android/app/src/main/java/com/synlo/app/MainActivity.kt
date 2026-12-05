@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -44,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -63,24 +65,26 @@ class MainActivity : ComponentActivity() {
 }
 
 private val BgObsidian = Color(0xFF07090E)
-private val BgSurface = Color(0xFF121726)
-private val BgElevated = Color(0xFF1B2338)
+private val BgSurface = Color(0xFF111625)
+private val BgElevated = Color(0xFF1A2236)
+private val BorderSoft = Color(0xFF2B3652)
 private val IndigoPrimary = Color(0xFF4F46E5)
 private val IndigoBright = Color(0xFF6366F1)
 private val CyanAccent = Color(0xFF38BDF8)
 private val TextMain = Color(0xFFF8FAFC)
 private val TextSub = Color(0xFFCBD5E1)
+private val TextMuted = Color(0xFF94A3B8)
 
 @Composable
 private fun synloFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = TextMain,
     unfocusedTextColor = TextMain,
     focusedLabelColor = CyanAccent,
-    unfocusedLabelColor = TextSub,
-    focusedPlaceholderColor = TextSub.copy(alpha = 0.75f),
-    unfocusedPlaceholderColor = TextSub.copy(alpha = 0.75f),
+    unfocusedLabelColor = TextMuted,
+    focusedPlaceholderColor = TextMuted,
+    unfocusedPlaceholderColor = TextMuted,
     focusedBorderColor = IndigoBright,
-    unfocusedBorderColor = Color(0xFF475569),
+    unfocusedBorderColor = BorderSoft,
     cursorColor = CyanAccent,
     focusedContainerColor = BgElevated,
     unfocusedContainerColor = BgElevated
@@ -157,6 +161,8 @@ fun SynloMobileApp() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
                 add(Manifest.permission.READ_MEDIA_IMAGES)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
         }.toTypedArray()
         permissionLauncher.launch(neededPermissions)
@@ -168,14 +174,14 @@ fun SynloMobileApp() {
                 SynloApi.checkHealth()
                 bootText = "Setting up your chats..."
                 bootProgress = 0.74f
-                delay(240)
+                delay(220)
                 bootText = "Welcome to Synlo"
                 bootProgress = 1.0f
-                delay(240)
+                delay(220)
                 break
             } catch (_: Exception) {
                 bootProgress = (0.24f + attempt * 0.02f).coerceAtMost(0.64f)
-                bootText = if (attempt > 2) "Almost ready, just a moment..." else "Getting things ready..."
+                bootText = if (attempt > 2) "Almost ready..." else "Getting things ready..."
                 delay(1200)
             }
         }
@@ -247,10 +253,10 @@ fun SynloMobileApp() {
                                 wsRef?.close(1000, action)
                                 wsRef = null
                                 activeChat = null
-                                statusMessage = if (action == "block") "Person blocked" else "Hidden from new messages"
+                                statusMessage = if (action == "block") "Blocked" else "Dismissed"
                             }
                         } catch (_: Exception) {
-                            statusMessage = "Could not update right now"
+                            statusMessage = "Try again"
                         }
                     }
                 }
@@ -270,7 +276,7 @@ fun SynloMobileApp() {
                             unseen = un
                             statusMessage = "Friend saved"
                         } catch (e: Exception) {
-                            statusMessage = e.message ?: "Friend not found"
+                            statusMessage = e.message ?: "Not found"
                         }
                     }
                 },
@@ -305,7 +311,7 @@ fun SynloMobileApp() {
                             openChatRoom(
                                 ActiveChatTarget(
                                     code = roomCode,
-                                    title = "Anonymous Chat",
+                                    title = "Anonymous",
                                     badge = roomCode,
                                     isAnon = true
                                 )
@@ -350,7 +356,7 @@ fun SynloMobileApp() {
                             openChatRoom(
                                 ActiveChatTarget(
                                     code = roomCode,
-                                    title = "Anonymous Chat",
+                                    title = "Anonymous",
                                     badge = roomCode,
                                     isAnon = true
                                 )
@@ -366,6 +372,78 @@ fun SynloMobileApp() {
 }
 
 @Composable
+private fun BrandHexBadge(sizeDp: Int = 38) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape((sizeDp * 0.32f).dp))
+            .background(Brush.linearGradient(listOf(IndigoPrimary, IndigoBright, CyanAccent))),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size((sizeDp * 0.56f).dp)) {
+            val w = size.width
+            val h = size.height
+            val hex = Path().apply {
+                moveTo(w * 0.5f, h * 0.08f)
+                lineTo(w * 0.9f, h * 0.3f)
+                lineTo(w * 0.9f, h * 0.7f)
+                lineTo(w * 0.5f, h * 0.92f)
+                lineTo(w * 0.1f, h * 0.7f)
+                lineTo(w * 0.1f, h * 0.3f)
+                close()
+            }
+            drawPath(hex, color = Color.White, style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Round))
+            drawCircle(color = Color.White, radius = w * 0.14f, center = Offset(w * 0.5f, h * 0.5f))
+        }
+    }
+}
+
+@Composable
+private fun BackArrowIcon(tint: Color = TextMain) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.82f, h * 0.5f),
+            end = Offset(w * 0.2f, h * 0.5f),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.45f, h * 0.24f),
+            end = Offset(w * 0.18f, h * 0.5f),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.45f, h * 0.76f),
+            end = Offset(w * 0.18f, h * 0.5f),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun SendArrowIcon(tint: Color = Color.White) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.16f, h * 0.18f)
+            lineTo(w * 0.88f, h * 0.5f)
+            lineTo(w * 0.16f, h * 0.82f)
+            lineTo(w * 0.28f, h * 0.5f)
+            close()
+        }
+        drawPath(path, color = tint)
+    }
+}
+
+@Composable
 private fun PhotoIcon(tint: Color = TextMain) {
     Canvas(modifier = Modifier.size(18.dp)) {
         val w = size.width
@@ -375,14 +453,10 @@ private fun PhotoIcon(tint: Color = TextMain) {
             color = tint,
             topLeft = Offset(pad, pad),
             size = Size(w - pad * 2f, h - pad * 2f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.16f, w * 0.16f),
+            cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
             style = Stroke(width = 1.8.dp.toPx())
         )
-        drawCircle(
-            color = tint,
-            radius = w * 0.08f,
-            center = Offset(w * 0.36f, h * 0.36f)
-        )
+        drawCircle(color = tint, radius = w * 0.08f, center = Offset(w * 0.36f, h * 0.36f))
         val mountain = Path().apply {
             moveTo(pad + 2f, h - pad - 2f)
             lineTo(w * 0.44f, h * 0.54f)
@@ -437,21 +511,18 @@ private fun BootScreen(bootText: String, progress: Float) {
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = BgSurface.copy(alpha = 0.9f),
+            color = BgSurface.copy(alpha = 0.92f),
             shape = RoundedCornerShape(28.dp),
             modifier = Modifier
-                .padding(28.dp)
+                .padding(horizontal = 28.dp)
                 .fillMaxWidth()
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp))
+                .border(1.dp, BorderSoft, RoundedCornerShape(28.dp))
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 26.dp, vertical = 34.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier.size(104.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(modifier = Modifier.size(104.dp), contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
                             .size(92.dp)
@@ -477,19 +548,11 @@ private fun BootScreen(bootText: String, progress: Float) {
                             style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(Brush.linearGradient(listOf(IndigoPrimary, IndigoBright))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("S", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    }
+                    BrandHexBadge(sizeDp = 54)
                 }
 
                 Spacer(Modifier.height(18.dp))
-                Text("Synlo", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text("Synlo", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(bootText, color = TextSub, fontSize = 14.sp)
                 Spacer(Modifier.height(22.dp))
@@ -526,64 +589,114 @@ private fun AuthEntryScreen(
     var anonCode by remember { mutableStateOf("") }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(18.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        Text("Synlo", color = TextMain, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Text("Simple, private chat with friends or guests.", color = TextSub, fontSize = 13.sp)
-        Spacer(Modifier.height(16.dp))
-
-        if (statusMessage != null) {
-            AssistChip(
-                onClick = onClearStatus,
-                label = { Text(statusMessage, color = TextMain, fontSize = 12.sp) },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = BgElevated,
-                    labelColor = TextMain
-                )
-            )
-            Spacer(Modifier.height(8.dp))
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf("Log In", "Sign Up", "Anonymous").forEachIndexed { idx, label ->
-                FilterChip(
-                    selected = tab == idx,
-                    onClick = { tab = idx },
-                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = BgSurface,
-                        labelColor = TextSub,
-                        selectedContainerColor = IndigoPrimary,
-                        selectedLabelColor = Color.White
-                    )
-                )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BrandHexBadge(sizeDp = 42)
+            Column {
+                Text("Synlo", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Friends & guests", color = TextMuted, fontSize = 13.sp)
             }
         }
-        Spacer(Modifier.height(12.dp))
+
+        Spacer(Modifier.height(20.dp))
+
+        if (statusMessage != null) {
+            Surface(
+                color = BgElevated,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, CyanAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .clickable { onClearStatus() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(statusMessage, color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Text("OK", color = CyanAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val tabs = listOf("Log In", "Sign Up", "Anonymous")
+            tabs.forEachIndexed { idx, label ->
+                val selected = tab == idx
+                Surface(
+                    color = if (selected) IndigoPrimary else BgSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .border(
+                            1.dp,
+                            if (selected) IndigoBright else BorderSoft,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { tab = idx }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else TextSub,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
 
         Surface(
             color = BgSurface,
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF334155), RoundedCornerShape(20.dp))
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, BorderSoft, RoundedCornerShape(22.dp))
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 when (tab) {
                     2 -> {
                         OutlinedTextField(
                             value = anonCode,
                             onValueChange = { anonCode = it.uppercase().take(9) },
-                            label = { Text("Room Code (optional)") },
+                            label = { Text("Room Code") },
+                            placeholder = { Text("Optional") },
                             singleLine = true,
                             colors = synloFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
                             onClick = { onOpenAnon(anonCode) },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                         ) {
-                            Text("Start Anonymous Chat", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            Text("Start Chat", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                     1 -> {
@@ -594,6 +707,7 @@ private fun AuthEntryScreen(
                                 label = { Text("6-Digit Code") },
                                 singleLine = true,
                                 colors = synloFieldColors(),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
@@ -609,10 +723,11 @@ private fun AuthEntryScreen(
                                         }
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                             ) {
-                                Text("Verify & Create Account", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                Text("Verify & Join", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                             }
                             TextButton(onClick = { challengeId = null; otpCode = "" }) {
                                 Text("Back", color = TextSub)
@@ -624,14 +739,17 @@ private fun AuthEntryScreen(
                                 label = { Text("Email or Mobile Number") },
                                 singleLine = true,
                                 colors = synloFieldColors(),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
                                 value = displayName,
                                 onValueChange = { displayName = it },
-                                label = { Text("Your Name (optional)") },
+                                label = { Text("Name") },
+                                placeholder = { Text("Optional") },
                                 singleLine = true,
                                 colors = synloFieldColors(),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
@@ -641,6 +759,7 @@ private fun AuthEntryScreen(
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
                                 colors = synloFieldColors(),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
@@ -652,11 +771,12 @@ private fun AuthEntryScreen(
                                             otpCode = res.code.orEmpty()
                                             onError(res.code?.let { "Code: $it" } ?: "Code sent to ${res.contactMasked}")
                                         } catch (e: Exception) {
-                                            onError(e.message ?: "Please check your details")
+                                            onError(e.message ?: "Check details")
                                         }
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                             ) {
                                 Text("Continue", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
@@ -670,6 +790,7 @@ private fun AuthEntryScreen(
                             label = { Text("Username, Email, or Mobile") },
                             singleLine = true,
                             colors = synloFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -679,6 +800,7 @@ private fun AuthEntryScreen(
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             colors = synloFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
@@ -692,7 +814,8 @@ private fun AuthEntryScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                         ) {
                             Text("Log In", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
@@ -721,43 +844,91 @@ private fun InboxScreen(
     var anonCodeInput by remember { mutableStateOf("") }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = BgSurface,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BorderSoft, RoundedCornerShape(18.dp))
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(user.displayName, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text("@${user.username}", color = CyanAccent, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
-                }
-                TextButton(onClick = onLogout) {
-                    Text("Log Out", color = TextSub, maxLines = 1, softWrap = false)
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        BrandHexBadge(sizeDp = 40)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = user.displayName,
+                                color = TextMain,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "@${user.username}",
+                                color = CyanAccent,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    TextButton(onClick = onLogout) {
+                        Text("Log Out", color = TextSub, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
 
         if (statusMessage != null) {
             item {
-                AssistChip(
-                    onClick = onClearStatus,
-                    label = { Text(statusMessage, color = TextMain, fontSize = 12.sp) },
-                    colors = AssistChipDefaults.assistChipColors(containerColor = BgElevated, labelColor = TextMain)
-                )
+                Surface(
+                    color = BgElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, CyanAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .clickable { onClearStatus() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(statusMessage, color = TextMain, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text("OK", color = CyanAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 OutlinedTextField(
                     value = friendInput,
                     onValueChange = { friendInput = it },
-                    placeholder = { Text("Add @username...") },
+                    placeholder = { Text("Add @username") },
                     singleLine = true,
                     colors = synloFieldColors(),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 )
                 Button(
@@ -767,83 +938,186 @@ private fun InboxScreen(
                             friendInput = ""
                         }
                     },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.height(54.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                 ) {
-                    Text("Save", color = Color.White, maxLines = 1, softWrap = false)
+                    Text("Add", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 OutlinedTextField(
                     value = anonCodeInput,
                     onValueChange = { anonCodeInput = it.uppercase().take(9) },
-                    placeholder = { Text("Room code (optional)") },
+                    placeholder = { Text("Room code") },
                     singleLine = true,
                     colors = synloFieldColors(),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedButton(
                     onClick = { onOpenAnon(anonCodeInput) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.height(54.dp),
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain)
                 ) {
-                    Text("Anonymous", color = TextMain, maxLines = 1, softWrap = false)
+                    Text("Anonymous", color = TextMain, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                 }
             }
         }
 
         if (unseen.isNotEmpty()) {
             item {
-                Text("NEW MESSAGES (${unseen.size})", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "NEW MESSAGES (${unseen.size})",
+                    color = CyanAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
             items(unseen, key = { it.senderId }) { req ->
                 Surface(
                     color = BgSurface,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, CyanAccent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .border(1.dp, CyanAccent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { onOpenUnseen(req) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("${req.displayName} (@${req.username})", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
-                            Text(req.lastMessage, color = TextSub, fontSize = 12.sp, maxLines = 1)
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = req.displayName,
+                                color = TextMain,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = req.lastMessage,
+                                color = TextMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text("OPEN", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Surface(
+                            color = CyanAccent.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "NEW",
+                                color = CyanAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
         }
 
         item {
-            Text("SAVED FRIENDS (${friends.size})", color = TextSub, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "FRIENDS (${friends.size})",
+                color = TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         }
 
-        items(friends, key = { it.friendId }) { f ->
-            Surface(
-                color = BgSurface,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(14.dp))
-                    .clickable { onOpenFriend(f) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        if (friends.isEmpty()) {
+            item {
+                Surface(
+                    color = BgSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderSoft, RoundedCornerShape(16.dp))
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(f.displayName, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
-                        Text("@${f.username}", color = TextSub, fontSize = 12.sp, maxLines = 1)
+                    Text(
+                        text = "No friends yet",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(friends, key = { it.friendId }) { f ->
+                Surface(
+                    color = BgSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderSoft, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onOpenFriend(f) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(IndigoPrimary.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                color = IndigoBright,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = f.displayName,
+                                color = TextMain,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "@${f.username}",
+                                color = TextMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "Chat",
+                            color = IndigoBright,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
-                    Text("Open", color = IndigoBright, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -877,63 +1151,118 @@ private fun ChatScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Surface(color = BgSurface, modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = BgSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, BorderSoft, RoundedCornerShape(0.dp))
+        ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onBack) { Text("Back", color = TextMain, maxLines = 1, softWrap = false) }
+                IconButton(onClick = onBack) {
+                    BackArrowIcon(tint = TextMain)
+                }
+                Spacer(Modifier.width(4.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(target.title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
-                    Text("${target.badge} • $onlineCount active", color = TextSub, fontSize = 11.sp, maxLines = 1)
+                    Text(
+                        text = target.title,
+                        color = TextMain,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${target.badge} • $onlineCount online",
+                        color = CyanAccent,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
 
         if (target.isUnseen) {
-            Surface(color = IndigoPrimary.copy(alpha = 0.22f), modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                color = BgElevated,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
                         onClick = { onUnseenAction("save") },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("Save Friend", fontSize = 11.sp, color = Color.White, maxLines = 1, softWrap = false) }
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save Friend", fontSize = 12.sp, color = Color.White, maxLines = 1, softWrap = false)
+                    }
                     OutlinedButton(
                         onClick = { onUnseenAction("dismiss") },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("Don't Know", fontSize = 11.sp, color = TextMain, maxLines = 1, softWrap = false) }
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Ignore", fontSize = 12.sp, color = TextMain, maxLines = 1, softWrap = false)
+                    }
                     OutlinedButton(
                         onClick = { onUnseenAction("block") },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = Color(0xFFF87171)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("Block", fontSize = 11.sp, color = Color(0xFFF87171), maxLines = 1, softWrap = false) }
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Block", fontSize = 12.sp, color = Color(0xFFF87171), maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
 
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(messages, key = { it.id }) { m ->
                 val isSent = m.senderId == myId
+                val bubbleShape = if (isSent) {
+                    RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)
+                } else {
+                    RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
+                }
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = if (isSent) Alignment.CenterEnd else Alignment.CenterStart
                 ) {
                     Surface(
                         color = if (isSent) IndigoBright else BgElevated,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.widthIn(max = 290.dp)
+                        shape = bubbleShape,
+                        modifier = Modifier
+                            .widthIn(max = 290.dp)
+                            .border(
+                                1.dp,
+                                if (isSent) Color.White.copy(alpha = 0.14f) else BorderSoft,
+                                bubbleShape
+                            )
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
                             if (!isSent) {
-                                Text(m.senderName, color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(
+                                    text = m.senderName,
+                                    color = CyanAccent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Spacer(Modifier.height(2.dp))
                             }
                             val bmp = remember(m.imageData) { decodeDataUrlBitmap(m.imageData) }
                             if (bmp != null) {
@@ -943,13 +1272,13 @@ private fun ChatScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(180.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .height(185.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                 )
                                 if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
                             }
                             if (m.content.isNotBlank()) {
-                                Text(m.content, color = Color.White, fontSize = 14.sp)
+                                Text(m.content, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp)
                             }
                         }
                     }
@@ -958,53 +1287,80 @@ private fun ChatScreen(
         }
 
         if (pendingImageData.isNotBlank()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().background(BgSurface).padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = BgElevated,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Photo ready", color = CyanAccent, fontSize = 12.sp)
-                TextButton(onClick = { pendingImageData = "" }) { Text("Remove", color = Color(0xFFF87171), maxLines = 1, softWrap = false) }
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Photo attached", color = CyanAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    TextButton(onClick = { pendingImageData = "" }) {
+                        Text("Remove", color = Color(0xFFF87171), fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().background(BgSurface).padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Surface(
+            color = BgSurface,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedButton(
-                onClick = {
-                    galleryPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextMain),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PhotoIcon(tint = TextMain)
-            }
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                placeholder = { Text("Type a message...") },
-                colors = synloFieldColors(),
-                modifier = Modifier.weight(1f),
-                maxLines = 3
-            )
-            Button(
-                onClick = {
-                    val txt = inputText.trim()
-                    val img = pendingImageData
-                    if (txt.isNotEmpty() || img.isNotEmpty()) {
-                        onSend(txt, img)
-                        inputText = ""
-                        pendingImageData = ""
+                Surface(
+                    color = BgElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .border(1.dp, BorderSoft, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            galleryPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        PhotoIcon(tint = TextMain)
                     }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
-            ) {
-                Text("Send", color = Color.White, maxLines = 1, softWrap = false)
+                }
+
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = { Text("Message") },
+                    colors = synloFieldColors(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 3
+                )
+
+                Surface(
+                    color = IndigoPrimary,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            val txt = inputText.trim()
+                            val img = pendingImageData
+                            if (txt.isNotEmpty() || img.isNotEmpty()) {
+                                onSend(txt, img)
+                                inputText = ""
+                                pendingImageData = ""
+                            }
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        SendArrowIcon(tint = Color.White)
+                    }
+                }
             }
         }
     }
