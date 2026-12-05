@@ -98,6 +98,18 @@ def _send_email_otp(to_email: str, code: str) -> bool:
     return True
 
 
+def _generate_unique_handle(conn, contact_type: str, contact_value: str) -> str:
+    base = re.sub(r"[^a-z0-9]", "", contact_value.split("@")[0].lower())[:16]
+    if len(base) < 3:
+        base = "user"
+    candidate = base
+    while True:
+        conn.execute("SELECT id FROM users WHERE username = ?", (candidate,))
+        if not conn.cur.fetchone():
+            return candidate
+        candidate = f"{base[:14]}{secrets.randbelow(900) + 100}"
+
+
 class _DB:
     def __init__(self):
         if USE_PG:
@@ -270,14 +282,8 @@ def _clear_login_failures(identifier: str):
     conn.close()
 
 
-def start_registration(username: str, contact: str, password: str, display_name: str = ""):
-    clean_user = (username or "").strip().lower()
-    clean_display = (display_name or username or "").strip()[:24]
-    if len(clean_user) < 3 or len(clean_user) > 24:
-        return None, "Username must be 3–24 characters."
-    if not clean_user.replace("_", "").isalnum():
-        return None, "Use only letters, numbers, and underscores."
-    if len(password) < 6:
+def start_registration(contact: str, password: str, display_name: str = ""):
+    if len(password or "") < 6:
         return None, "Password must be at least 6 characters."
 
     ctype, cval, c_err = normalize_contact(contact)
@@ -285,18 +291,18 @@ def start_registration(username: str, contact: str, password: str, display_name:
         return None, c_err or "Enter a valid email or mobile number."
 
     conn = _DB()
-    conn.execute("SELECT id FROM users WHERE username = ?", (clean_user,))
-    if conn.cur.fetchone():
-        conn.close()
-        return None, "Username is already taken."
-
     if ctype == "email":
         conn.execute("SELECT id FROM users WHERE email = ?", (cval,))
     else:
         conn.execute("SELECT id FROM users WHERE phone = ?", (cval,))
     if conn.cur.fetchone():
         conn.close()
-        return None, "An account with this contact already exists."
+        return None, "An account with this email or mobile number already exists."
+
+    clean_display = (display_name or "").strip()[:24]
+    if not clean_display:
+        clean_display = cval.split("@")[0][:24] if ctype == "email" else cval[-10:]
+    generated_username = _generate_unique_handle(conn, ctype, cval)
 
     challenge_id = secrets.token_hex(12)
     otp_code = f"{secrets.randbelow(900000) + 100000}"
@@ -310,7 +316,7 @@ def start_registration(username: str, contact: str, password: str, display_name:
         (challenge_id, contact_type, contact_value, username, display_name, password_hash, otp_code, attempts, expires_at, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         """,
-        (challenge_id, ctype, cval, clean_user, clean_display, pw_hash, otp_code, expires, now.isoformat()),
+        (challenge_id, ctype, cval, generated_username, clean_display, pw_hash, otp_code, expires, now.isoformat()),
     )
     conn.commit()
     conn.close()
@@ -382,7 +388,7 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
         )
     except Exception:
         conn.close()
-        return None, "Account already exists with this username or contact."
+        return None, "Account already exists with this email or mobile number."
 
     token = secrets.token_urlsafe(32)
     conn.execute(
@@ -406,7 +412,7 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
 def login_user(identifier: str, password: str):
     raw_id = (identifier or "").strip().lower().lstrip("@")
     if not raw_id:
-        return None, "Enter your email, mobile number, or username."
+        return None, "Enter your username, email, or mobile number."
 
     lock_err = _check_login_lockout(raw_id)
     if lock_err:

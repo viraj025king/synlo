@@ -1,9 +1,9 @@
 -- Merging decision tree log ---
 manifest
-ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-24:12
-INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-24:12
-INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-24:12
-INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-24:12
+ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-26:12
+INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-26:12
+INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-26:12
+INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:2:1-26:12
 MERGED from [androidx.activity:activity:1.9.3] C:\Users\Viraj Shahi\.gradle\caches\8.9\transforms\8086eea03d0bcac36473d9e8721d53e6\transformed\activity-1.9.3\AndroidManifest.xml:17:1-22:12
 MERGED from [androidx.activity:activity-ktx:1.9.3] C:\Users\Viraj Shahi\.gradle\caches\8.9\transforms\fe28479dfecb8dd7bf01810fb01002cc\transformed\activity-ktx-1.9.3\AndroidManifest.xml:2:1-7:12
 MERGED from [androidx.compose.material3:material3-android:1.3.1] C:\Users\Viraj Shahi\.gradle\caches\8.9\transforms\263c35bb4f4d0da69e7a934841b86bc2\transformed\material3-release\AndroidManifest.xml:17:1-22:12
@@ -66,8 +66,8 @@ ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:5:5-79
 	android:name
 		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:5:22-76
 application
-ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:7:5-22:19
-INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:7:5-22:19
+ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:7:5-24:19
+INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml:7:5-24:19
 MERGED from [androidx.compose.ui:ui-tooling-android:1.7.5] C:\Users\Viraj Shahi\.gradle\caches\8.9\transforms\a068e0390c7d4e8c9d8e3a294c3b8bdd\transformed\ui-tooling-release\AndroidManifest.xml:22:5-26:19
 MERGED from [androidx.compose.ui:ui-tooling-android:1.7.5] C:\Users\Viraj Shahi\.gradle\caches\8.9\transforms\a068e0390c7d4e8c9d8e3a294c3b8bdd\transformed\ui-tooling-release\AndroidManifest.xml:22:5-26:19
 MERGED from [androidx.emoji2:emoji2:1.3.0] C:\Users\Viraj Shahi\.gradle\caches\8.9\transforms\0bf9683449d25625e5bbe147e089bcb0\transformed\emoji2-1.3.0\AndroidManifest.xml:23:5-33:19
@@ -87,33 +87,37 @@ MERGED from [androidx.versionedparcelable:versionedparcelable:1.1.1] C:\Users\Vi
 	android:appComponentFactory
 		ADDED from [androidx.core:core:1.15.0] C:\Users\Viraj Shahi\.gradle\caches\8.9\transforms\5b266e964a5ecceaeb29d258206a0758\transformed\core-1.15.0\AndroidManifest.xml:28:18-86
 	android:supportsRtl
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:10:9-35
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:12:9-35
 	android:label
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:9:9-30
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:11:9-41
+	android:roundIcon
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:10:9-54
+	android:icon
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:9:9-43
 	android:allowBackup
 		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:8:9-35
 	android:theme
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:11:9-71
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:13:9-71
 	android:usesCleartextTraffic
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:12:9-44
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:14:9-44
 activity#com.synlo.app.MainActivity
-ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:13:9-21:20
+ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:15:9-23:20
 	android:windowSoftInputMode
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:16:13-55
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:18:13-55
 	android:exported
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:15:13-36
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:17:13-36
 	android:name
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:14:13-41
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:16:13-41
 intent-filter#action:name:android:intent.action.MAIN+category:name:android:intent.category.LAUNCHER
-ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:17:13-20:29
+ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:19:13-22:29
 action#android:intent.action.MAIN
-ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:18:17-69
+ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:20:17-69
 	android:name
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:18:25-66
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:20:25-66
 category#android:intent.category.LAUNCHER
-ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:19:17-77
+ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:21:17-77
 	android:name
-		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:19:27-74
+		ADDED from G:\Synlo\android\app\src\main\AndroidManifest.xml:21:27-74
 uses-sdk
 INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml reason: use-sdk injection requested
 INJECTED from G:\Synlo\android\app\src\main\AndroidManifest.xml

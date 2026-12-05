@@ -1,8 +1,10 @@
 ﻿package com.synlo.app
 
+import android.Manifest
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
@@ -28,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -59,19 +63,38 @@ class MainActivity : ComponentActivity() {
 }
 
 private val BgObsidian = Color(0xFF07090E)
-private val BgSurface = Color(0xFF111623)
-private val BgElevated = Color(0xFF182032)
+private val BgSurface = Color(0xFF121726)
+private val BgElevated = Color(0xFF1B2338)
 private val IndigoPrimary = Color(0xFF4F46E5)
 private val IndigoBright = Color(0xFF6366F1)
 private val CyanAccent = Color(0xFF38BDF8)
 private val TextMain = Color(0xFFF8FAFC)
-private val TextSub = Color(0xFF94A3B8)
+private val TextSub = Color(0xFFCBD5E1)
+
+@Composable
+private fun synloFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = TextMain,
+    unfocusedTextColor = TextMain,
+    focusedLabelColor = CyanAccent,
+    unfocusedLabelColor = TextSub,
+    focusedPlaceholderColor = TextSub.copy(alpha = 0.75f),
+    unfocusedPlaceholderColor = TextSub.copy(alpha = 0.75f),
+    focusedBorderColor = IndigoBright,
+    unfocusedBorderColor = Color(0xFF475569),
+    cursorColor = CyanAccent,
+    focusedContainerColor = BgElevated,
+    unfocusedContainerColor = BgElevated
+)
 
 @Composable
 fun SynloMobileApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
 
     var booting by remember { mutableStateOf(true) }
     var bootText by remember { mutableStateOf("Getting things ready...") }
@@ -128,6 +151,16 @@ fun SynloMobileApp() {
     }
 
     LaunchedEffect(Unit) {
+        val neededPermissions = buildList {
+            add(Manifest.permission.INTERNET)
+            add(Manifest.permission.ACCESS_NETWORK_STATE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+            }
+        }.toTypedArray()
+        permissionLauncher.launch(neededPermissions)
+
         bootText = "Getting things ready..."
         bootProgress = 0.24f
         for (attempt in 1..30) {
@@ -340,15 +373,15 @@ private fun PhotoIcon(tint: Color = TextMain) {
         val pad = w * 0.12f
         drawRoundRect(
             color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(pad, pad),
-            size = androidx.compose.ui.geometry.Size(w - pad * 2f, h - pad * 2f),
+            topLeft = Offset(pad, pad),
+            size = Size(w - pad * 2f, h - pad * 2f),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.16f, w * 0.16f),
             style = Stroke(width = 1.8.dp.toPx())
         )
         drawCircle(
             color = tint,
             radius = w * 0.08f,
-            center = androidx.compose.ui.geometry.Offset(w * 0.36f, h * 0.36f)
+            center = Offset(w * 0.36f, h * 0.36f)
         )
         val mountain = Path().apply {
             moveTo(pad + 2f, h - pad - 2f)
@@ -404,12 +437,12 @@ private fun BootScreen(bootText: String, progress: Float) {
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = BgSurface.copy(alpha = 0.85f),
+            color = BgSurface.copy(alpha = 0.9f),
             shape = RoundedCornerShape(28.dp),
             modifier = Modifier
                 .padding(28.dp)
                 .fillMaxWidth()
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(28.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp))
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 26.dp, vertical = 34.dp),
@@ -467,7 +500,7 @@ private fun BootScreen(bootText: String, progress: Float) {
                         .height(6.dp)
                         .clip(RoundedCornerShape(99.dp)),
                     color = IndigoBright,
-                    trackColor = Color.White.copy(alpha = 0.08f)
+                    trackColor = Color.White.copy(alpha = 0.1f)
                 )
             }
         }
@@ -486,7 +519,6 @@ private fun AuthEntryScreen(
     var tab by remember { mutableIntStateOf(0) }
     var identifier by remember { mutableStateOf("") }
     var contact by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var challengeId by remember { mutableStateOf<String?>(null) }
@@ -504,7 +536,11 @@ private fun AuthEntryScreen(
         if (statusMessage != null) {
             AssistChip(
                 onClick = onClearStatus,
-                label = { Text(statusMessage, color = TextMain, fontSize = 12.sp) }
+                label = { Text(statusMessage, color = TextMain, fontSize = 12.sp) },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = BgElevated,
+                    labelColor = TextMain
+                )
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -514,7 +550,13 @@ private fun AuthEntryScreen(
                 FilterChip(
                     selected = tab == idx,
                     onClick = { tab = idx },
-                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = BgSurface,
+                        labelColor = TextSub,
+                        selectedContainerColor = IndigoPrimary,
+                        selectedLabelColor = Color.White
+                    )
                 )
             }
         }
@@ -523,7 +565,7 @@ private fun AuthEntryScreen(
         Surface(
             color = BgSurface,
             shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0xFF334155), RoundedCornerShape(20.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (tab) {
@@ -533,12 +575,13 @@ private fun AuthEntryScreen(
                             onValueChange = { anonCode = it.uppercase().take(9) },
                             label = { Text("Room Code (optional)") },
                             singleLine = true,
+                            colors = synloFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
                             onClick = { onOpenAnon(anonCode) },
                             modifier = Modifier.fillMaxWidth().height(48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                         ) {
                             Text("Start Anonymous Chat", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
@@ -550,6 +593,7 @@ private fun AuthEntryScreen(
                                 onValueChange = { otpCode = it.filter { ch -> ch.isDigit() }.take(6) },
                                 label = { Text("6-Digit Code") },
                                 singleLine = true,
+                                colors = synloFieldColors(),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
@@ -566,7 +610,7 @@ private fun AuthEntryScreen(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                             ) {
                                 Text("Verify & Create Account", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                             }
@@ -579,13 +623,7 @@ private fun AuthEntryScreen(
                                 onValueChange = { contact = it },
                                 label = { Text("Email or Mobile Number") },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = username,
-                                onValueChange = { username = it },
-                                label = { Text("Username") },
-                                singleLine = true,
+                                colors = synloFieldColors(),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
@@ -593,6 +631,7 @@ private fun AuthEntryScreen(
                                 onValueChange = { displayName = it },
                                 label = { Text("Your Name (optional)") },
                                 singleLine = true,
+                                colors = synloFieldColors(),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
@@ -601,13 +640,14 @@ private fun AuthEntryScreen(
                                 label = { Text("Password") },
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
+                                colors = synloFieldColors(),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
                                 onClick = {
                                     scope.launch {
                                         try {
-                                            val res = SynloApi.startRegister(contact, username, displayName, password)
+                                            val res = SynloApi.startRegister(contact, displayName, password)
                                             challengeId = res.challengeId
                                             otpCode = res.code.orEmpty()
                                             onError(res.code?.let { "Code: $it" } ?: "Code sent to ${res.contactMasked}")
@@ -617,7 +657,7 @@ private fun AuthEntryScreen(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                             ) {
                                 Text("Continue", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                             }
@@ -627,8 +667,9 @@ private fun AuthEntryScreen(
                         OutlinedTextField(
                             value = identifier,
                             onValueChange = { identifier = it },
-                            label = { Text("Email, Mobile, or Username") },
+                            label = { Text("Username, Email, or Mobile") },
                             singleLine = true,
+                            colors = synloFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -637,6 +678,7 @@ private fun AuthEntryScreen(
                             label = { Text("Password") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
+                            colors = synloFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
@@ -651,7 +693,7 @@ private fun AuthEntryScreen(
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().height(48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                         ) {
                             Text("Log In", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
@@ -700,7 +742,11 @@ private fun InboxScreen(
 
         if (statusMessage != null) {
             item {
-                AssistChip(onClick = onClearStatus, label = { Text(statusMessage, fontSize = 12.sp) })
+                AssistChip(
+                    onClick = onClearStatus,
+                    label = { Text(statusMessage, color = TextMain, fontSize = 12.sp) },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = BgElevated, labelColor = TextMain)
+                )
             }
         }
 
@@ -711,6 +757,7 @@ private fun InboxScreen(
                     onValueChange = { friendInput = it },
                     placeholder = { Text("Add @username...") },
                     singleLine = true,
+                    colors = synloFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 Button(
@@ -720,7 +767,7 @@ private fun InboxScreen(
                             friendInput = ""
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                 ) {
                     Text("Save", color = Color.White, maxLines = 1, softWrap = false)
                 }
@@ -734,9 +781,13 @@ private fun InboxScreen(
                     onValueChange = { anonCodeInput = it.uppercase().take(9) },
                     placeholder = { Text("Room code (optional)") },
                     singleLine = true,
+                    colors = synloFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(onClick = { onOpenAnon(anonCodeInput) }) {
+                OutlinedButton(
+                    onClick = { onOpenAnon(anonCodeInput) },
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain)
+                ) {
                     Text("Anonymous", color = TextMain, maxLines = 1, softWrap = false)
                 }
             }
@@ -780,7 +831,7 @@ private fun InboxScreen(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(14.dp))
                     .clickable { onOpenFriend(f) }
             ) {
                 Row(
@@ -840,7 +891,7 @@ private fun ChatScreen(
         }
 
         if (target.isUnseen) {
-            Surface(color = IndigoPrimary.copy(alpha = 0.18f), modifier = Modifier.fillMaxWidth()) {
+            Surface(color = IndigoPrimary.copy(alpha = 0.22f), modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -848,15 +899,17 @@ private fun ChatScreen(
                 ) {
                     Button(
                         onClick = { onUnseenAction("save") },
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) { Text("Save Friend", fontSize = 11.sp, color = Color.White, maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { onUnseenAction("dismiss") },
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) { Text("Don't Know", fontSize = 11.sp, color = TextMain, maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { onUnseenAction("block") },
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = Color(0xFFF87171)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) { Text("Block", fontSize = 11.sp, color = Color(0xFFF87171), maxLines = 1, softWrap = false) }
                 }
@@ -926,6 +979,7 @@ private fun ChatScreen(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextMain),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 PhotoIcon(tint = TextMain)
@@ -934,6 +988,7 @@ private fun ChatScreen(
                 value = inputText,
                 onValueChange = { inputText = it },
                 placeholder = { Text("Type a message...") },
+                colors = synloFieldColors(),
                 modifier = Modifier.weight(1f),
                 maxLines = 3
             )
@@ -947,7 +1002,7 @@ private fun ChatScreen(
                         pendingImageData = ""
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
             ) {
                 Text("Send", color = Color.White, maxLines = 1, softWrap = false)
             }

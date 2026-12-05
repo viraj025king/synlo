@@ -15,7 +15,7 @@ import database as db
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR.parent / "web"
 
-app = FastAPI(title="Synlo", version="4.5.0")
+app = FastAPI(title="Synlo", version="4.6.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -32,7 +32,6 @@ def startup():
 
 
 class RegisterStartRequest(BaseModel):
-    username: str
     contact: str
     password: str
     display_name: str = ""
@@ -125,7 +124,7 @@ def health():
 
 @app.post("/api/auth/register/start")
 def register_start(req: RegisterStartRequest):
-    res, err = db.start_registration(req.username, req.contact, req.password, req.display_name)
+    res, err = db.start_registration(req.contact, req.password, req.display_name)
     if err:
         raise HTTPException(status_code=400, detail=err)
     return res

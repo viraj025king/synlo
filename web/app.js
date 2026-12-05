@@ -39,7 +39,6 @@ const anonPanel = document.getElementById("anonPanel");
 const loginIdentifier = document.getElementById("loginIdentifier");
 const loginPass = document.getElementById("loginPass");
 const signupContact = document.getElementById("signupContact");
-const signupUser = document.getElementById("signupUser");
 const signupName = document.getElementById("signupName");
 const signupPass = document.getElementById("signupPass");
 const anonAlias = document.getElementById("anonAlias");
@@ -357,7 +356,6 @@ signupForm.addEventListener("submit", async (e) => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       contact: signupContact.value.trim(),
-      username: signupUser.value.trim(),
       display_name: signupName.value.trim(),
       password: signupPass.value,
     }),
@@ -371,7 +369,7 @@ signupForm.addEventListener("submit", async (e) => {
   if (data.code) {
     showToast(`Verification code: ${data.code}`);
   } else {
-    showToast("Verification code sent to your email");
+    showToast("Verification code sent");
   }
 });
 

@@ -88,13 +88,11 @@ object SynloApi {
 
     suspend fun startRegister(
         contact: String,
-        username: String,
         displayName: String,
         password: String
     ): OtpStartResult = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("contact", contact.trim())
-            .put("username", username.trim())
             .put("display_name", displayName.trim())
             .put("password", password)
         val req = Request.Builder()
