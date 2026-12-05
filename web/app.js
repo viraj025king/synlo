@@ -4,7 +4,7 @@
   friends: [],
   unseen: [],
   anonId: localStorage.getItem("synlo_anon_id") || ("anon_" + crypto.randomUUID().slice(0, 8)),
-  anonName: "Anonymous",
+  anonName: "Guest",
   theme: localStorage.getItem("synlo_theme") || "dark",
   activeChat: null,
   ws: null,
@@ -17,8 +17,6 @@ localStorage.setItem("synlo_anon_id", state.anonId);
 const bootOverlay = document.getElementById("bootOverlay");
 const bootStatusText = document.getElementById("bootStatusText");
 const bootProgressBar = document.getElementById("bootProgressBar");
-const bootStageLabel = document.getElementById("bootStageLabel");
-const bootPercent = document.getElementById("bootPercent");
 
 const entryView = document.getElementById("entryView");
 const workspaceView = document.getElementById("workspaceView");
@@ -84,15 +82,13 @@ const removeImageBtn = document.getElementById("removeImageBtn");
 const messageInput = document.getElementById("messageInput");
 const sendBtn = document.getElementById("sendBtn");
 
-function setBootStage(stageNum, pct, text) {
-  bootStageLabel.textContent = `STAGE 0${stageNum} / 03`;
-  bootPercent.textContent = `${pct}%`;
+function setBootStep(pct, text) {
   bootProgressBar.style.width = `${pct}%`;
   bootStatusText.textContent = text;
 }
 
-async function waitForServerBoot() {
-  setBootStage(1, 24, "Waking up server node...");
+async function waitForAppReady() {
+  setBootStep(24, "Getting things ready...");
   let attempts = 0;
   while (attempts < 45) {
     attempts += 1;
@@ -102,23 +98,22 @@ async function waitForServerBoot() {
       const res = await fetch("/health", { cache: "no-store", signal: controller.signal });
       clearTimeout(timer);
       if (res.ok) {
-        const data = await res.json();
-        setBootStage(2, 68, `Connected (${data.storage || "ready"})...`);
-        await new Promise((r) => setTimeout(r, 220));
-        setBootStage(3, 100, "Launching Synlo interface...");
-        await new Promise((r) => setTimeout(r, 200));
+        setBootStep(72, "Setting up your chats...");
+        await new Promise((r) => setTimeout(r, 240));
+        setBootStep(100, "Welcome to Synlo");
+        await new Promise((r) => setTimeout(r, 240));
         bootOverlay.classList.add("fade-out");
-        setTimeout(() => bootOverlay.classList.add("hidden"), 360);
+        setTimeout(() => bootOverlay.classList.add("hidden"), 450);
         return;
       }
     } catch {
-      const pct = Math.min(62, 24 + attempts * 3);
-      setBootStage(1, pct, attempts > 2 ? "Cold start in progress — warming server..." : "Waking up server node...");
+      const pct = Math.min(64, 24 + attempts * 3);
+      setBootStep(pct, attempts > 2 ? "Almost ready, just a moment..." : "Getting things ready...");
     }
     await new Promise((r) => setTimeout(r, 1200));
   }
   bootOverlay.classList.add("fade-out");
-  setTimeout(() => bootOverlay.classList.add("hidden"), 360);
+  setTimeout(() => bootOverlay.classList.add("hidden"), 450);
 }
 
 function applyTheme(theme) {
@@ -214,7 +209,7 @@ function showEntry() {
 function renderUnseen() {
   unseenCount.textContent = String(state.unseen.length);
   if (!state.unseen.length) {
-    unseenList.innerHTML = `<div class="empty-msg">No unseen messages from unknown users.</div>`;
+    unseenList.innerHTML = `<div class="empty-msg">No new messages from strangers.</div>`;
     return;
   }
   unseenList.innerHTML = "";
@@ -226,9 +221,9 @@ function renderUnseen() {
     btn.innerHTML = `
       <div class="friend-info">
         <div class="friend-title">${escapeHtml(u.display_name)} <span class="friend-sub">@${escapeHtml(u.username)}</span></div>
-        <div class="unseen-preview">${escapeHtml(u.last_message || "Sent a message")}</div>
+        <div class="unseen-preview">${escapeHtml(u.last_message || "Sent you a message")}</div>
       </div>
-      <span class="unseen-pill">UNSEEN</span>
+      <span class="unseen-pill">NEW</span>
     `;
     btn.onclick = () => openUnseenChat(u);
     unseenList.appendChild(btn);
@@ -238,7 +233,7 @@ function renderUnseen() {
 function renderFriends() {
   friendCount.textContent = String(state.friends.length);
   if (!state.friends.length) {
-    friendsList.innerHTML = `<div class="empty-msg">No saved friends yet.<br/>Add a friend by @username above.</div>`;
+    friendsList.innerHTML = `<div class="empty-msg">No saved friends yet.<br/>Type a friend's @username above to start.</div>`;
     return;
   }
   friendsList.innerHTML = "";
@@ -273,7 +268,7 @@ async function refreshAccountData() {
     renderUnseen();
     renderFriends();
     if (state.unseen.length > prevUnseenLen) {
-      showToast("New unseen message request");
+      showToast("You have a new message");
     }
   } catch {}
 }
@@ -305,7 +300,7 @@ function bindAccountUI() {
 }
 
 async function initSession() {
-  await waitForServerBoot();
+  await waitForAppReady();
   if (!state.token) {
     showEntry();
     return;
@@ -332,7 +327,7 @@ loginForm.addEventListener("submit", async (e) => {
     body: JSON.stringify({ username: loginUser.value.trim(), password: loginPass.value }),
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.detail || "Login failed");
+  if (!res.ok) return showToast(data.detail || "Could not log in");
   state.token = data.token;
   state.user = data.user;
   state.friends = data.friends || [];
@@ -354,7 +349,7 @@ signupForm.addEventListener("submit", async (e) => {
     }),
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.detail || "Sign up failed");
+  if (!res.ok) return showToast(data.detail || "Could not create account");
   state.token = data.token;
   state.user = data.user;
   state.friends = data.friends || [];
@@ -372,7 +367,7 @@ addFriendForm.addEventListener("submit", async (e) => {
     body: JSON.stringify({ username: friendUsernameInput.value.trim() }),
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.detail || "Could not add friend");
+  if (!res.ok) return showToast(data.detail || "Friend not found");
   state.friends = data.friends || [];
   state.unseen = data.unseen || [];
   friendUsernameInput.value = "";
@@ -393,19 +388,19 @@ logoutBtn.onclick = async () => {
 };
 
 async function launchAnonymousChat(aliasVal, codeVal) {
-  state.anonName = (aliasVal.trim() || "Anonymous").slice(0, 24);
+  state.anonName = (aliasVal.trim() || "Guest").slice(0, 24);
   const res = await fetch("/api/anon-room", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code: codeVal.trim().toUpperCase() }),
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.detail || "Could not open anonymous chat");
+  if (!res.ok) return showToast(data.detail || "Could not open chat");
   anonModal.classList.add("hidden");
   showWorkspace(Boolean(state.user));
   enterChat({
     code: data.room.code,
-    title: "Anonymous Room",
+    title: "Anonymous Chat",
     badge: data.room.code,
     isAnon: true,
     isUnseen: false,
@@ -455,7 +450,7 @@ async function runUnseenDecision(action) {
     body: JSON.stringify({ sender_id: senderId, action }),
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.detail || "Action failed");
+  if (!res.ok) return showToast(data.detail || "Could not update");
 
   state.friends = data.friends || [];
   state.unseen = data.unseen || [];
@@ -467,10 +462,10 @@ async function runUnseenDecision(action) {
     state.activeChat.isUnseen = false;
     showToast("Saved as friend");
   } else if (action === "dismiss") {
-    showToast("Moved out of unseen requests");
+    showToast("Hidden from new messages");
     backBtn.click();
   } else if (action === "block") {
-    showToast("User blocked");
+    showToast("Person blocked");
     backBtn.click();
   }
 }
@@ -538,7 +533,7 @@ function connectWs(code, isAnon) {
       messagesContainer.scrollTop = messagesContainer.scrollHeight;
       if (state.user) refreshAccountData();
     } else if (payload.type === "presence") {
-      presenceText.textContent = `${payload.count} in chat`;
+      presenceText.textContent = `${payload.count} active`;
     } else if (payload.type === "typing") {
       const myId = isAnon ? state.anonId : state.user?.id;
       if (payload.client_id !== myId) {
@@ -657,7 +652,7 @@ function clearImage() {
 removeImageBtn.onclick = clearImage;
 
 function sendMessage() {
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return showToast("Not connected yet");
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return showToast("Still connecting...");
   const content = messageInput.value.trim();
   const image_data = state.pendingImageData;
   if (!content && !image_data) return;

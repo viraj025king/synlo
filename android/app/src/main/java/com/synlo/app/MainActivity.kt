@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,14 +19,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -48,9 +57,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val BgObsidian = Color(0xFF090B10)
-private val BgSurface = Color(0xFF121724)
-private val BgElevated = Color(0xFF192032)
+private val BgObsidian = Color(0xFF07090E)
+private val BgSurface = Color(0xFF111623)
+private val BgElevated = Color(0xFF182032)
 private val IndigoPrimary = Color(0xFF4F46E5)
 private val IndigoBright = Color(0xFF6366F1)
 private val CyanAccent = Color(0xFF38BDF8)
@@ -64,8 +73,8 @@ fun SynloMobileApp() {
     val scope = rememberCoroutineScope()
 
     var booting by remember { mutableStateOf(true) }
-    var bootText by remember { mutableStateOf("Waking up server node...") }
-    var bootProgress by remember { mutableFloatStateOf(0.25f) }
+    var bootText by remember { mutableStateOf("Getting things ready...") }
+    var bootProgress by remember { mutableFloatStateOf(0.24f) }
 
     var token by remember { mutableStateOf(prefs.getString("token", "").orEmpty()) }
     val anonId = remember {
@@ -94,7 +103,7 @@ fun SynloMobileApp() {
             } catch (_: Exception) {
             }
             val query = if (target.isAnon) {
-                "anon_id=${URLEncoder.encode(anonId, "UTF-8")}&anon_name=${URLEncoder.encode(user?.displayName ?: "Anonymous", "UTF-8")}"
+                "anon_id=${URLEncoder.encode(anonId, "UTF-8")}&anon_name=${URLEncoder.encode(user?.displayName ?: "Guest", "UTF-8")}"
             } else {
                 "token=${URLEncoder.encode(token, "UTF-8")}"
             }
@@ -118,21 +127,21 @@ fun SynloMobileApp() {
     }
 
     LaunchedEffect(Unit) {
-        bootText = "Waking up server node..."
-        bootProgress = 0.25f
+        bootText = "Getting things ready..."
+        bootProgress = 0.24f
         for (attempt in 1..30) {
             try {
-                val storage = SynloApi.checkHealth()
-                bootText = "Connected ($storage)..."
-                bootProgress = 0.75f
-                delay(200)
-                bootText = "Launching Synlo..."
+                SynloApi.checkHealth()
+                bootText = "Setting up your chats..."
+                bootProgress = 0.74f
+                delay(240)
+                bootText = "Welcome to Synlo"
                 bootProgress = 1.0f
-                delay(180)
+                delay(240)
                 break
             } catch (_: Exception) {
-                bootProgress = (0.25f + attempt * 0.02f).coerceAtMost(0.65f)
-                bootText = "Cold start in progress — warming server..."
+                bootProgress = (0.24f + attempt * 0.02f).coerceAtMost(0.64f)
+                bootText = if (attempt > 2) "Almost ready, just a moment..." else "Getting things ready..."
                 delay(1200)
             }
         }
@@ -204,10 +213,10 @@ fun SynloMobileApp() {
                                 wsRef?.close(1000, action)
                                 wsRef = null
                                 activeChat = null
-                                statusMessage = if (action == "block") "User blocked" else "Moved out of unseen"
+                                statusMessage = if (action == "block") "Person blocked" else "Hidden from new messages"
                             }
-                        } catch (e: Exception) {
-                            statusMessage = e.message
+                        } catch (_: Exception) {
+                            statusMessage = "Could not update right now"
                         }
                     }
                 }
@@ -227,7 +236,7 @@ fun SynloMobileApp() {
                             unseen = un
                             statusMessage = "Friend saved"
                         } catch (e: Exception) {
-                            statusMessage = e.message
+                            statusMessage = e.message ?: "Friend not found"
                         }
                     }
                 },
@@ -262,13 +271,13 @@ fun SynloMobileApp() {
                             openChatRoom(
                                 ActiveChatTarget(
                                     code = roomCode,
-                                    title = "Anonymous Room",
+                                    title = "Anonymous Chat",
                                     badge = roomCode,
                                     isAnon = true
                                 )
                             )
-                        } catch (e: Exception) {
-                            statusMessage = e.message
+                        } catch (_: Exception) {
+                            statusMessage = "Could not open chat"
                         }
                     }
                 },
@@ -307,13 +316,13 @@ fun SynloMobileApp() {
                             openChatRoom(
                                 ActiveChatTarget(
                                     code = roomCode,
-                                    title = "Anonymous Room",
+                                    title = "Anonymous Chat",
                                     badge = roomCode,
                                     isAnon = true
                                 )
                             )
-                        } catch (e: Exception) {
-                            statusMessage = e.message
+                        } catch (_: Exception) {
+                            statusMessage = "Could not open chat"
                         }
                     }
                 }
@@ -324,37 +333,110 @@ fun SynloMobileApp() {
 
 @Composable
 private fun BootScreen(bootText: String, progress: Float) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+    val infiniteTransition = rememberInfiniteTransition(label = "boot")
+    val outerAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing)),
+        label = "outerOrbit"
+    )
+    val innerAngle by infiniteTransition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing)),
+        label = "innerOrbit"
+    )
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "haloPulse"
+    )
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress,
+        animationSpec = tween(450, easing = FastOutSlowInEasing),
+        label = "progress"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF1A1F38), BgObsidian),
+                    radius = 900f
+                )
+            ),
+        contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = BgSurface,
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+            color = BgSurface.copy(alpha = 0.85f),
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier
+                .padding(28.dp)
+                .fillMaxWidth()
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(28.dp))
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier.padding(horizontal = 26.dp, vertical = 34.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    "SYNLO // MOBILE NODE",
-                    color = CyanAccent,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.height(14.dp))
-                Text("Synlo", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Text(bootText, color = TextSub, fontSize = 13.sp)
+                Box(
+                    modifier = Modifier.size(104.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .scale(pulseScale)
+                            .clip(CircleShape)
+                            .background(IndigoBright.copy(alpha = 0.22f))
+                    )
+                    Canvas(modifier = Modifier.size(96.dp).rotate(outerAngle)) {
+                        drawArc(
+                            brush = Brush.sweepGradient(listOf(IndigoBright, CyanAccent, Color.Transparent)),
+                            startAngle = 0f,
+                            sweepAngle = 240f,
+                            useCenter = false,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    Canvas(modifier = Modifier.size(76.dp).rotate(innerAngle)) {
+                        drawArc(
+                            brush = Brush.sweepGradient(listOf(CyanAccent, IndigoPrimary, Color.Transparent)),
+                            startAngle = 90f,
+                            sweepAngle = 210f,
+                            useCenter = false,
+                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(17.dp))
+                            .background(Brush.linearGradient(listOf(IndigoPrimary, IndigoBright))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("S", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
                 Spacer(Modifier.height(18.dp))
+                Text("Synlo", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Spacer(Modifier.height(6.dp))
+                Text(bootText, color = TextSub, fontSize = 14.sp)
+                Spacer(Modifier.height(22.dp))
                 LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(99.dp)),
+                    progress = { animatedProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(99.dp)),
                     color = IndigoBright,
-                    trackColor = BgElevated
+                    trackColor = Color.White.copy(alpha = 0.08f)
                 )
             }
         }
@@ -381,7 +463,7 @@ private fun AuthEntryScreen(
         verticalArrangement = Arrangement.Center
     ) {
         Text("Synlo", color = TextMain, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Text("Saved friends, unseen requests, and anonymous rooms.", color = TextSub, fontSize = 13.sp)
+        Text("Simple, private chat with friends or guests.", color = TextSub, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
 
         if (statusMessage != null) {
@@ -422,7 +504,7 @@ private fun AuthEntryScreen(
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
                     ) {
-                        Text("Open Anonymous Room", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Start Anonymous Chat", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 } else {
                     OutlinedTextField(
@@ -436,7 +518,7 @@ private fun AuthEntryScreen(
                         OutlinedTextField(
                             value = displayName,
                             onValueChange = { displayName = it },
-                            label = { Text("Display Name") },
+                            label = { Text("Your Name") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -461,7 +543,7 @@ private fun AuthEntryScreen(
                                     val (t, u) = SynloApi.authRequest(path, body)
                                     onAuthSuccess(t, u)
                                 } catch (e: Exception) {
-                                    onError(e.message ?: "Error")
+                                    onError(e.message ?: "Please check your details")
                                 }
                             }
                         },
@@ -546,19 +628,19 @@ private fun InboxScreen(
                 OutlinedTextField(
                     value = anonCodeInput,
                     onValueChange = { anonCodeInput = it.uppercase().take(9) },
-                    placeholder = { Text("Anon code (optional)") },
+                    placeholder = { Text("Room code (optional)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedButton(onClick = { onOpenAnon(anonCodeInput) }) {
-                    Text("Anon Room", color = TextMain)
+                    Text("Anonymous", color = TextMain)
                 }
             }
         }
 
         if (unseen.isNotEmpty()) {
             item {
-                Text("UNSEEN REQUESTS (${unseen.size})", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("NEW MESSAGES (${unseen.size})", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
             items(unseen, key = { it.senderId }) { req ->
                 Surface(
@@ -578,7 +660,7 @@ private fun InboxScreen(
                             Text("${req.displayName} (@${req.username})", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(req.lastMessage, color = TextSub, fontSize = 12.sp, maxLines = 1)
                         }
-                        Text("REVIEW", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("OPEN", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -648,7 +730,7 @@ private fun ChatScreen(
                 TextButton(onClick = onBack) { Text("← Back", color = TextMain) }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(target.title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("${target.badge} • $onlineCount in chat", color = TextSub, fontSize = 11.sp)
+                    Text("${target.badge} • $onlineCount active", color = TextSub, fontSize = 11.sp)
                 }
             }
         }
@@ -724,7 +806,7 @@ private fun ChatScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Gallery photo ready", color = CyanAccent, fontSize = 12.sp)
+                Text("Photo ready", color = CyanAccent, fontSize = 12.sp)
                 TextButton(onClick = { pendingImageData = "" }) { Text("Remove", color = Color(0xFFF87171)) }
             }
         }
@@ -747,7 +829,7 @@ private fun ChatScreen(
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
-                placeholder = { Text("Message...") },
+                placeholder = { Text("Type a message...") },
                 modifier = Modifier.weight(1f),
                 maxLines = 3
             )
