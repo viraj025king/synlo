@@ -28,10 +28,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -332,6 +333,36 @@ fun SynloMobileApp() {
 }
 
 @Composable
+private fun PhotoIcon(tint: Color = TextMain) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val pad = w * 0.12f
+        drawRoundRect(
+            color = tint,
+            topLeft = androidx.compose.ui.geometry.Offset(pad, pad),
+            size = androidx.compose.ui.geometry.Size(w - pad * 2f, h - pad * 2f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.16f, w * 0.16f),
+            style = Stroke(width = 1.8.dp.toPx())
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.08f,
+            center = androidx.compose.ui.geometry.Offset(w * 0.36f, h * 0.36f)
+        )
+        val mountain = Path().apply {
+            moveTo(pad + 2f, h - pad - 2f)
+            lineTo(w * 0.44f, h * 0.54f)
+            lineTo(w * 0.64f, h * 0.72f)
+            lineTo(w * 0.78f, h * 0.58f)
+            lineTo(w - pad - 2f, h - pad - 2f)
+            close()
+        }
+        drawPath(mountain, color = tint.copy(alpha = 0.85f))
+    }
+}
+
+@Composable
 private fun BootScreen(bootText: String, progress: Float) {
     val infiniteTransition = rememberInfiniteTransition(label = "boot")
     val outerAngle by infiniteTransition.animateFloat(
@@ -410,7 +441,7 @@ private fun BootScreen(bootText: String, progress: Float) {
                             startAngle = 90f,
                             sweepAngle = 210f,
                             useCenter = false,
-                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
                     Box(
@@ -479,7 +510,7 @@ private fun AuthEntryScreen(
                 FilterChip(
                     selected = tab == idx,
                     onClick = { tab = idx },
-                    label = { Text(label, fontSize = 12.sp) }
+                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                 )
             }
         }
@@ -504,7 +535,7 @@ private fun AuthEntryScreen(
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
                     ) {
-                        Text("Start Anonymous Chat", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Start Anonymous Chat", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 } else {
                     OutlinedTextField(
@@ -550,7 +581,7 @@ private fun AuthEntryScreen(
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
                     ) {
-                        Text(if (tab == 0) "Log In" else "Create Account", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text(if (tab == 0) "Log In" else "Create Account", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -584,12 +615,12 @@ private fun InboxScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(user.displayName, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("@${user.username}", color = CyanAccent, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(user.displayName, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("@${user.username}", color = CyanAccent, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                 }
                 TextButton(onClick = onLogout) {
-                    Text("Log Out", color = TextSub)
+                    Text("Log Out", color = TextSub, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -618,7 +649,7 @@ private fun InboxScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
                 ) {
-                    Text("Save", color = Color.White)
+                    Text("Save", color = Color.White, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -633,7 +664,7 @@ private fun InboxScreen(
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedButton(onClick = { onOpenAnon(anonCodeInput) }) {
-                    Text("Anonymous", color = TextMain)
+                    Text("Anonymous", color = TextMain, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -656,11 +687,11 @@ private fun InboxScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${req.displayName} (@${req.username})", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("${req.displayName} (@${req.username})", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
                             Text(req.lastMessage, color = TextSub, fontSize = 12.sp, maxLines = 1)
                         }
-                        Text("OPEN", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("OPEN", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -684,11 +715,11 @@ private fun InboxScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(f.displayName, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        Text("@${f.username}", color = TextSub, fontSize = 12.sp)
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(f.displayName, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
+                        Text("@${f.username}", color = TextSub, fontSize = 12.sp, maxLines = 1)
                     }
-                    Text("Chat →", color = IndigoBright, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Open", color = IndigoBright, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -727,10 +758,10 @@ private fun ChatScreen(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onBack) { Text("← Back", color = TextMain) }
+                TextButton(onClick = onBack) { Text("Back", color = TextMain, maxLines = 1, softWrap = false) }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(target.title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("${target.badge} • $onlineCount active", color = TextSub, fontSize = 11.sp)
+                    Text(target.title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+                    Text("${target.badge} • $onlineCount active", color = TextSub, fontSize = 11.sp, maxLines = 1)
                 }
             }
         }
@@ -746,15 +777,15 @@ private fun ChatScreen(
                         onClick = { onUnseenAction("save") },
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("Save Friend", fontSize = 11.sp, color = Color.White) }
+                    ) { Text("Save Friend", fontSize = 11.sp, color = Color.White, maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { onUnseenAction("dismiss") },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("Don't Know", fontSize = 11.sp, color = TextMain) }
+                    ) { Text("Don't Know", fontSize = 11.sp, color = TextMain, maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { onUnseenAction("block") },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("Block", fontSize = 11.sp, color = Color(0xFFF87171)) }
+                    ) { Text("Block", fontSize = 11.sp, color = Color(0xFFF87171), maxLines = 1, softWrap = false) }
                 }
             }
         }
@@ -776,7 +807,7 @@ private fun ChatScreen(
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             if (!isSent) {
-                                Text(m.senderName, color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(m.senderName, color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                             val bmp = remember(m.imageData) { decodeDataUrlBitmap(m.imageData) }
                             if (bmp != null) {
@@ -807,7 +838,7 @@ private fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Photo ready", color = CyanAccent, fontSize = 12.sp)
-                TextButton(onClick = { pendingImageData = "" }) { Text("Remove", color = Color(0xFFF87171)) }
+                TextButton(onClick = { pendingImageData = "" }) { Text("Remove", color = Color(0xFFF87171), maxLines = 1, softWrap = false) }
             }
         }
 
@@ -824,7 +855,7 @@ private fun ChatScreen(
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                Text("📷", fontSize = 14.sp)
+                PhotoIcon(tint = TextMain)
             }
             OutlinedTextField(
                 value = inputText,
@@ -845,7 +876,7 @@ private fun ChatScreen(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
             ) {
-                Text("Send", color = Color.White)
+                Text("Send", color = Color.White, maxLines = 1, softWrap = false)
             }
         }
     }
