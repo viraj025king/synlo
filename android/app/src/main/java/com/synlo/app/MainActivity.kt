@@ -91,6 +91,43 @@ private fun synloFieldColors() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
+private fun ActionButton(
+    text: String,
+    loading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = { if (!loading) onClick() },
+        enabled = !loading,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.height(50.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = IndigoPrimary,
+            contentColor = Color.White,
+            disabledContainerColor = IndigoPrimary.copy(alpha = 0.78f),
+            disabledContentColor = Color.White
+        )
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.2.dp,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(
+            text = text,
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
 fun SynloMobileApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
@@ -102,7 +139,7 @@ fun SynloMobileApp() {
 
     var booting by remember { mutableStateOf(true) }
     var bootText by remember { mutableStateOf("Getting things ready...") }
-    var bootProgress by remember { mutableFloatStateOf(0.24f) }
+    var bootProgress by remember { mutableFloatStateOf(0.3f) }
 
     var token by remember { mutableStateOf(prefs.getString("token", "").orEmpty()) }
     val anonId = remember {
@@ -119,6 +156,10 @@ fun SynloMobileApp() {
     var onlineCount by remember { mutableIntStateOf(1) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var wsRef by remember { mutableStateOf<WebSocket?>(null) }
+
+    var addingFriend by remember { mutableStateOf(false) }
+    var openingAnonInbox by remember { mutableStateOf(false) }
+    var unseenBusy by remember { mutableStateOf(false) }
 
     fun openChatRoom(target: ActiveChatTarget) {
         wsRef?.close(1000, "switch")
@@ -168,21 +209,21 @@ fun SynloMobileApp() {
         permissionLauncher.launch(neededPermissions)
 
         bootText = "Getting things ready..."
-        bootProgress = 0.24f
-        for (attempt in 1..30) {
+        bootProgress = 0.3f
+        for (attempt in 1..25) {
             try {
                 SynloApi.checkHealth()
-                bootText = "Setting up your chats..."
-                bootProgress = 0.74f
-                delay(220)
+                bootText = "Setting up chats..."
+                bootProgress = 0.8f
+                delay(120)
                 bootText = "Welcome to Synlo"
                 bootProgress = 1.0f
-                delay(220)
+                delay(120)
                 break
             } catch (_: Exception) {
-                bootProgress = (0.24f + attempt * 0.02f).coerceAtMost(0.64f)
+                bootProgress = (0.3f + attempt * 0.02f).coerceAtMost(0.7f)
                 bootText = if (attempt > 2) "Almost ready..." else "Getting things ready..."
-                delay(1200)
+                delay(800)
             }
         }
         if (token.isNotBlank()) {
@@ -201,7 +242,7 @@ fun SynloMobileApp() {
 
     LaunchedEffect(user, token) {
         while (user != null && token.isNotBlank()) {
-            delay(5000)
+            delay(4500)
             try {
                 val (_, f, un) = SynloApi.fetchAccountInbox(token)
                 friends = f
@@ -226,6 +267,7 @@ fun SynloMobileApp() {
                 myId = if (activeChat!!.isAnon) anonId else user?.id.orEmpty(),
                 messages = messages,
                 onlineCount = onlineCount,
+                unseenBusy = unseenBusy,
                 onBack = {
                     wsRef?.close(1000, "back")
                     wsRef = null
@@ -241,6 +283,8 @@ fun SynloMobileApp() {
                 onUnseenAction = { action ->
                     val target = activeChat ?: return@ChatScreen
                     val senderId = target.senderId ?: return@ChatScreen
+                    if (unseenBusy) return@ChatScreen
+                    unseenBusy = true
                     scope.launch {
                         try {
                             val (f, un) = SynloApi.unseenAction(token, senderId, action)
@@ -253,10 +297,12 @@ fun SynloMobileApp() {
                                 wsRef?.close(1000, action)
                                 wsRef = null
                                 activeChat = null
-                                statusMessage = if (action == "block") "Blocked" else "Dismissed"
+                                statusMessage = if (action == "block") "Blocked" else "Ignored"
                             }
                         } catch (_: Exception) {
                             statusMessage = "Try again"
+                        } finally {
+                            unseenBusy = false
                         }
                     }
                 }
@@ -267,8 +313,12 @@ fun SynloMobileApp() {
                 friends = friends,
                 unseen = unseen,
                 statusMessage = statusMessage,
+                addingFriend = addingFriend,
+                openingAnon = openingAnonInbox,
                 onClearStatus = { statusMessage = null },
                 onAddFriend = { friendHandle ->
+                    if (addingFriend) return@InboxScreen
+                    addingFriend = true
                     scope.launch {
                         try {
                             val (f, un) = SynloApi.addFriend(token, friendHandle)
@@ -277,6 +327,8 @@ fun SynloMobileApp() {
                             statusMessage = "Friend saved"
                         } catch (e: Exception) {
                             statusMessage = e.message ?: "Not found"
+                        } finally {
+                            addingFriend = false
                         }
                     }
                 },
@@ -305,6 +357,8 @@ fun SynloMobileApp() {
                     )
                 },
                 onOpenAnon = { code ->
+                    if (openingAnonInbox) return@InboxScreen
+                    openingAnonInbox = true
                     scope.launch {
                         try {
                             val (roomCode, _) = SynloApi.openAnonRoom(code)
@@ -318,6 +372,8 @@ fun SynloMobileApp() {
                             )
                         } catch (_: Exception) {
                             statusMessage = "Could not open chat"
+                        } finally {
+                            openingAnonInbox = false
                         }
                     }
                 },
@@ -349,7 +405,8 @@ fun SynloMobileApp() {
                     }
                 },
                 onError = { statusMessage = it },
-                onOpenAnon = { code ->
+                onOpenAnon = { code, setBusy ->
+                    setBusy(true)
                     scope.launch {
                         try {
                             val (roomCode, _) = SynloApi.openAnonRoom(code)
@@ -363,6 +420,8 @@ fun SynloMobileApp() {
                             )
                         } catch (_: Exception) {
                             statusMessage = "Could not open chat"
+                        } finally {
+                            setBusy(false)
                         }
                     }
                 }
@@ -475,27 +534,27 @@ private fun BootScreen(bootText: String, progress: Float) {
     val outerAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing)),
         label = "outerOrbit"
     )
     val innerAngle by infiniteTransition.animateFloat(
         initialValue = 360f,
         targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
         label = "innerOrbit"
     )
     val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
+        initialValue = 0.94f,
+        targetValue = 1.06f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1300, easing = FastOutSlowInEasing),
+            animation = tween(1100, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "haloPulse"
     )
     val animatedProgress by animateFloatAsState(
         targetValue = progress,
-        animationSpec = tween(450, easing = FastOutSlowInEasing),
+        animationSpec = tween(250, easing = FastOutSlowInEasing),
         label = "progress"
     )
 
@@ -519,18 +578,18 @@ private fun BootScreen(bootText: String, progress: Float) {
                 .border(1.dp, BorderSoft, RoundedCornerShape(28.dp))
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 26.dp, vertical = 34.dp),
+                modifier = Modifier.padding(horizontal = 26.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(modifier = Modifier.size(104.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.size(100.dp), contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(90.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
                             .background(IndigoBright.copy(alpha = 0.22f))
                     )
-                    Canvas(modifier = Modifier.size(96.dp).rotate(outerAngle)) {
+                    Canvas(modifier = Modifier.size(94.dp).rotate(outerAngle)) {
                         drawArc(
                             brush = Brush.sweepGradient(listOf(IndigoBright, CyanAccent, Color.Transparent)),
                             startAngle = 0f,
@@ -539,7 +598,7 @@ private fun BootScreen(bootText: String, progress: Float) {
                             style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
-                    Canvas(modifier = Modifier.size(76.dp).rotate(innerAngle)) {
+                    Canvas(modifier = Modifier.size(74.dp).rotate(innerAngle)) {
                         drawArc(
                             brush = Brush.sweepGradient(listOf(CyanAccent, IndigoPrimary, Color.Transparent)),
                             startAngle = 90f,
@@ -548,14 +607,14 @@ private fun BootScreen(bootText: String, progress: Float) {
                             style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
-                    BrandHexBadge(sizeDp = 54)
+                    BrandHexBadge(sizeDp = 52)
                 }
 
-                Spacer(Modifier.height(18.dp))
-                Text("Synlo", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Text("Synlo", color = TextMain, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(bootText, color = TextSub, fontSize = 14.sp)
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(20.dp))
                 LinearProgressIndicator(
                     progress = { animatedProgress },
                     modifier = Modifier
@@ -576,7 +635,7 @@ private fun AuthEntryScreen(
     onClearStatus: () -> Unit,
     onAuthSuccess: (String, UserProfile) -> Unit,
     onError: (String) -> Unit,
-    onOpenAnon: (String) -> Unit
+    onOpenAnon: (String, (Boolean) -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
@@ -587,6 +646,7 @@ private fun AuthEntryScreen(
     var challengeId by remember { mutableStateOf<String?>(null) }
     var otpCode by remember { mutableStateOf("") }
     var anonCode by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -648,7 +708,7 @@ private fun AuthEntryScreen(
                             RoundedCornerShape(12.dp)
                         )
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { tab = idx }
+                        .clickable { if (!submitting) tab = idx }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
@@ -686,18 +746,17 @@ private fun AuthEntryScreen(
                             label = { Text("Room Code") },
                             placeholder = { Text("Optional") },
                             singleLine = true,
+                            enabled = !submitting,
                             colors = synloFieldColors(),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Button(
-                            onClick = { onOpenAnon(anonCode) },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
-                        ) {
-                            Text("Start Chat", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                        }
+                        ActionButton(
+                            text = "Start Chat",
+                            loading = submitting,
+                            onClick = { onOpenAnon(anonCode) { submitting = it } },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                     1 -> {
                         if (challengeId != null) {
@@ -706,12 +765,16 @@ private fun AuthEntryScreen(
                                 onValueChange = { otpCode = it.filter { ch -> ch.isDigit() }.take(6) },
                                 label = { Text("6-Digit Code") },
                                 singleLine = true,
+                                enabled = !submitting,
                                 colors = synloFieldColors(),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Button(
+                            ActionButton(
+                                text = "Verify & Join",
+                                loading = submitting,
                                 onClick = {
+                                    submitting = true
                                     scope.launch {
                                         try {
                                             val (t, u) = SynloApi.verifyRegisterOtp(challengeId!!, otpCode)
@@ -720,16 +783,14 @@ private fun AuthEntryScreen(
                                             onAuthSuccess(t, u)
                                         } catch (e: Exception) {
                                             onError(e.message ?: "Invalid code")
+                                        } finally {
+                                            submitting = false
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
-                            ) {
-                                Text("Verify & Join", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                            }
-                            TextButton(onClick = { challengeId = null; otpCode = "" }) {
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            TextButton(onClick = { if (!submitting) { challengeId = null; otpCode = "" } }) {
                                 Text("Back", color = TextSub)
                             }
                         } else {
@@ -738,6 +799,7 @@ private fun AuthEntryScreen(
                                 onValueChange = { contact = it },
                                 label = { Text("Email or Mobile Number") },
                                 singleLine = true,
+                                enabled = !submitting,
                                 colors = synloFieldColors(),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -748,6 +810,7 @@ private fun AuthEntryScreen(
                                 label = { Text("Name") },
                                 placeholder = { Text("Optional") },
                                 singleLine = true,
+                                enabled = !submitting,
                                 colors = synloFieldColors(),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -758,12 +821,16 @@ private fun AuthEntryScreen(
                                 label = { Text("Password") },
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
+                                enabled = !submitting,
                                 colors = synloFieldColors(),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Button(
+                            ActionButton(
+                                text = "Continue",
+                                loading = submitting,
                                 onClick = {
+                                    submitting = true
                                     scope.launch {
                                         try {
                                             val res = SynloApi.startRegister(contact, displayName, password)
@@ -772,15 +839,13 @@ private fun AuthEntryScreen(
                                             onError(res.code?.let { "Code: $it" } ?: "Code sent to ${res.contactMasked}")
                                         } catch (e: Exception) {
                                             onError(e.message ?: "Check details")
+                                        } finally {
+                                            submitting = false
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
-                            ) {
-                                Text("Continue", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                            }
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                     else -> {
@@ -789,6 +854,7 @@ private fun AuthEntryScreen(
                             onValueChange = { identifier = it },
                             label = { Text("Username, Email, or Mobile") },
                             singleLine = true,
+                            enabled = !submitting,
                             colors = synloFieldColors(),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -799,27 +865,29 @@ private fun AuthEntryScreen(
                             label = { Text("Password") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
+                            enabled = !submitting,
                             colors = synloFieldColors(),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Button(
+                        ActionButton(
+                            text = "Log In",
+                            loading = submitting,
                             onClick = {
+                                submitting = true
                                 scope.launch {
                                     try {
                                         val (t, u) = SynloApi.login(identifier, password)
                                         onAuthSuccess(t, u)
                                     } catch (e: Exception) {
                                         onError(e.message ?: "Could not log in")
+                                    } finally {
+                                        submitting = false
                                     }
                                 }
                             },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
-                        ) {
-                            Text("Log In", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                        }
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -833,6 +901,8 @@ private fun InboxScreen(
     friends: List<FriendItem>,
     unseen: List<UnseenItem>,
     statusMessage: String?,
+    addingFriend: Boolean,
+    openingAnon: Boolean,
     onClearStatus: () -> Unit,
     onAddFriend: (String) -> Unit,
     onOpenFriend: (FriendItem) -> Unit,
@@ -927,22 +997,28 @@ private fun InboxScreen(
                     onValueChange = { friendInput = it },
                     placeholder = { Text("Add @username") },
                     singleLine = true,
+                    enabled = !addingFriend,
                     colors = synloFieldColors(),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 )
                 Button(
                     onClick = {
-                        if (friendInput.isNotBlank()) {
+                        if (friendInput.isNotBlank() && !addingFriend) {
                             onAddFriend(friendInput.trim())
                             friendInput = ""
                         }
                     },
+                    enabled = !addingFriend,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.height(54.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
                 ) {
-                    Text("Add", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    if (addingFriend) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    } else {
+                        Text("Add", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -958,17 +1034,23 @@ private fun InboxScreen(
                     onValueChange = { anonCodeInput = it.uppercase().take(9) },
                     placeholder = { Text("Room code") },
                     singleLine = true,
+                    enabled = !openingAnon,
                     colors = synloFieldColors(),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedButton(
-                    onClick = { onOpenAnon(anonCodeInput) },
+                    onClick = { if (!openingAnon) onOpenAnon(anonCodeInput) },
+                    enabled = !openingAnon,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.height(54.dp),
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain)
                 ) {
-                    Text("Anonymous", color = TextMain, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                    if (openingAnon) {
+                        CircularProgressIndicator(color = CyanAccent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    } else {
+                        Text("Anonymous", color = TextMain, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -1130,6 +1212,7 @@ private fun ChatScreen(
     myId: String,
     messages: List<ChatMessage>,
     onlineCount: Int,
+    unseenBusy: Boolean,
     onBack: () -> Unit,
     onSend: (String, String) -> Unit,
     onUnseenAction: (String) -> Unit
@@ -1196,16 +1279,22 @@ private fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
-                        onClick = { onUnseenAction("save") },
+                        onClick = { if (!unseenBusy) onUnseenAction("save") },
+                        enabled = !unseenBusy,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Save Friend", fontSize = 12.sp, color = Color.White, maxLines = 1, softWrap = false)
+                        if (unseenBusy) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        } else {
+                            Text("Save Friend", fontSize = 12.sp, color = Color.White, maxLines = 1, softWrap = false)
+                        }
                     }
                     OutlinedButton(
-                        onClick = { onUnseenAction("dismiss") },
+                        onClick = { if (!unseenBusy) onUnseenAction("dismiss") },
+                        enabled = !unseenBusy,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -1213,7 +1302,8 @@ private fun ChatScreen(
                         Text("Ignore", fontSize = 12.sp, color = TextMain, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
-                        onClick = { onUnseenAction("block") },
+                        onClick = { if (!unseenBusy) onUnseenAction("block") },
+                        enabled = !unseenBusy,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = Color(0xFFF87171)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)

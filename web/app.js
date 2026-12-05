@@ -104,9 +104,9 @@ async function waitForAppReady() {
       clearTimeout(timer);
       if (res.ok) {
         setBootStep(72, "Setting up your chats...");
-        await new Promise((r) => setTimeout(r, 240));
+        await new Promise((r) => setTimeout(r, 110));
         setBootStep(100, "Welcome to Synlo");
-        await new Promise((r) => setTimeout(r, 240));
+        await new Promise((r) => setTimeout(r, 110));
         bootOverlay.classList.add("fade-out");
         setTimeout(() => bootOverlay.classList.add("hidden"), 450);
         return;
@@ -115,7 +115,7 @@ async function waitForAppReady() {
       const pct = Math.min(64, 24 + attempts * 3);
       setBootStep(pct, attempts > 2 ? "Almost ready, just a moment..." : "Getting things ready...");
     }
-    await new Promise((r) => setTimeout(r, 1200));
+    await new Promise((r) => setTimeout(r, 750));
   }
   bootOverlay.classList.add("fade-out");
   setTimeout(() => bootOverlay.classList.add("hidden"), 450);
@@ -333,6 +333,9 @@ async function initSession() {
 
 loginForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const submitBtn = loginForm.querySelector("button[type=\"submit\"]");
+  setButtonLoading(submitBtn, true, "Logging in...");
+  try {
   const res = await fetch("/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -347,10 +350,16 @@ loginForm.addEventListener("submit", async (e) => {
   localStorage.setItem("synlo_token", data.token);
   loginPass.value = "";
   bindAccountUI();
+  } finally {
+    setButtonLoading(submitBtn, false);
+  }
 });
 
 signupForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const submitBtn = signupForm.querySelector("button[type=\"submit\"]");
+  setButtonLoading(submitBtn, true, "Sending...");
+  try {
   const res = await fetch("/api/auth/register/start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -371,10 +380,16 @@ signupForm.addEventListener("submit", async (e) => {
   } else {
     showToast("Verification code sent");
   }
+  } finally {
+    setButtonLoading(submitBtn, false);
+  }
 });
 
 otpForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const submitBtn = otpForm.querySelector("button[type=\"submit\"]");
+  setButtonLoading(submitBtn, true, "Verifying...");
+  try {
   const res = await fetch("/api/auth/register/verify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -394,6 +409,9 @@ otpForm.addEventListener("submit", async (e) => {
   signupPass.value = "";
   otpCodeInput.value = "";
   bindAccountUI();
+  } finally {
+    setButtonLoading(submitBtn, false);
+  }
 });
 
 addFriendForm.addEventListener("submit", async (e) => {
@@ -724,3 +742,21 @@ function escapeHtml(s) {
 }
 
 initSession();
+
+function setButtonLoading(btn, isLoading, loadingLabel) {
+  if (!btn) return;
+  if (isLoading) {
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    btn.classList.add("loading");
+    btn.disabled = true;
+    const label = loadingLabel || btn.textContent.trim() || "Loading";
+    btn.innerHTML = <span class="btn-spinner" aria-hidden="true"></span><span></span>;
+  } else {
+    btn.classList.remove("loading");
+    btn.disabled = false;
+    if (btn.dataset.origHtml) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
+}
