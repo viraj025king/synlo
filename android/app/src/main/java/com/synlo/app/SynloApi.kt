@@ -58,6 +58,12 @@ data class ActiveChatTarget(
     val senderId: String? = null
 )
 
+data class OtpStartResult(
+    val challengeId: String,
+    val contactMasked: String,
+    val code: String?
+)
+
 object SynloApi {
     const val BASE_URL = "https://synlo.onrender.com"
     const val WS_BASE_URL = "wss://synlo.onrender.com"
@@ -74,33 +80,84 @@ object SynloApi {
     suspend fun checkHealth(): String = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$BASE_URL/health").get().build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw Exception("Server waking (${resp.code})")
+            if (!resp.isSuccessful) throw Exception("Unavailable")
             val obj = JSONObject(resp.body?.string().orEmpty())
             obj.optString("storage", "ready")
         }
     }
 
-    suspend fun authRequest(
-        path: String,
-        bodyJson: JSONObject
-    ): Pair<String, UserProfile> = withContext(Dispatchers.IO) {
+    suspend fun startRegister(
+        contact: String,
+        username: String,
+        displayName: String,
+        password: String
+    ): OtpStartResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("contact", contact.trim())
+            .put("username", username.trim())
+            .put("display_name", displayName.trim())
+            .put("password", password)
         val req = Request.Builder()
-            .url("$BASE_URL$path")
-            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .url("$BASE_URL/api/auth/register/start")
+            .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
         client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             val obj = JSONObject(raw)
-            if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Authentication failed"))
-            val token = obj.getString("token")
-            val u = obj.getJSONObject("user")
-            token to UserProfile(
-                id = u.getString("id"),
-                username = u.getString("username"),
-                displayName = u.getString("display_name")
+            if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Could not continue"))
+            OtpStartResult(
+                challengeId = obj.getString("challenge_id"),
+                contactMasked = obj.optString("contact_masked", contact),
+                code = if (obj.isNull("code")) null else obj.optString("code", "")
             )
         }
     }
+
+    suspend fun verifyRegisterOtp(challengeId: String, otpCode: String): Pair<String, UserProfile> =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("challenge_id", challengeId)
+                .put("otp_code", otpCode.trim())
+            val req = Request.Builder()
+                .url("$BASE_URL/api/auth/register/verify")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = JSONObject(raw)
+                if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Invalid code"))
+                val token = obj.getString("token")
+                val u = obj.getJSONObject("user")
+                token to UserProfile(
+                    id = u.getString("id"),
+                    username = u.getString("username"),
+                    displayName = u.getString("display_name")
+                )
+            }
+        }
+
+    suspend fun login(identifier: String, password: String): Pair<String, UserProfile> =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("identifier", identifier.trim())
+                .put("password", password)
+            val req = Request.Builder()
+                .url("$BASE_URL/api/auth/login")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = JSONObject(raw)
+                if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Could not log in"))
+                val token = obj.getString("token")
+                val u = obj.getJSONObject("user")
+                token to UserProfile(
+                    id = u.getString("id"),
+                    username = u.getString("username"),
+                    displayName = u.getString("display_name")
+                )
+            }
+        }
 
     suspend fun fetchAccountInbox(token: String): Triple<UserProfile, List<FriendItem>, List<UnseenItem>> =
         withContext(Dispatchers.IO) {
@@ -134,7 +191,7 @@ object SynloApi {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 val obj = JSONObject(raw)
-                if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Could not add friend"))
+                if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Friend not found"))
                 parseFriends(obj.optJSONArray("friends")) to parseUnseen(obj.optJSONArray("unseen"))
             }
         }
@@ -258,7 +315,7 @@ object SynloApi {
                 username = item.getString("username"),
                 displayName = item.getString("display_name"),
                 dmRoomCode = item.getString("dm_room_code"),
-                lastMessage = item.optString("last_message", "Sent a message")
+                lastMessage = item.optString("last_message", "Sent you a message")
             )
         }
     }

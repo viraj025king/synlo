@@ -484,9 +484,13 @@ private fun AuthEntryScreen(
 ) {
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
+    var identifier by remember { mutableStateOf("") }
+    var contact by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var challengeId by remember { mutableStateOf<String?>(null) }
+    var otpCode by remember { mutableStateOf("") }
     var anonCode by remember { mutableStateOf("") }
 
     Column(
@@ -522,66 +526,135 @@ private fun AuthEntryScreen(
             modifier = Modifier.fillMaxWidth().border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (tab == 2) {
-                    OutlinedTextField(
-                        value = anonCode,
-                        onValueChange = { anonCode = it.uppercase().take(9) },
-                        label = { Text("Room Code (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { onOpenAnon(anonCode) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
-                    ) {
-                        Text("Start Anonymous Chat", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("Username") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (tab == 1) {
+                when (tab) {
+                    2 -> {
                         OutlinedTextField(
-                            value = displayName,
-                            onValueChange = { displayName = it },
-                            label = { Text("Your Name") },
+                            value = anonCode,
+                            onValueChange = { anonCode = it.uppercase().take(9) },
+                            label = { Text("Room Code (optional)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Button(
+                            onClick = { onOpenAnon(anonCode) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                        ) {
+                            Text("Start Anonymous Chat", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
                     }
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Password") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    val path = if (tab == 0) "/api/auth/login" else "/api/auth/register"
-                                    val body = JSONObject()
-                                        .put("username", username.trim())
-                                        .put("password", password)
-                                    if (tab == 1) body.put("display_name", displayName.trim())
-                                    val (t, u) = SynloApi.authRequest(path, body)
-                                    onAuthSuccess(t, u)
-                                } catch (e: Exception) {
-                                    onError(e.message ?: "Please check your details")
-                                }
+                    1 -> {
+                        if (challengeId != null) {
+                            OutlinedTextField(
+                                value = otpCode,
+                                onValueChange = { otpCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                                label = { Text("6-Digit Code") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        try {
+                                            val (t, u) = SynloApi.verifyRegisterOtp(challengeId!!, otpCode)
+                                            challengeId = null
+                                            otpCode = ""
+                                            onAuthSuccess(t, u)
+                                        } catch (e: Exception) {
+                                            onError(e.message ?: "Invalid code")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                            ) {
+                                Text("Verify & Create Account", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
-                    ) {
-                        Text(if (tab == 0) "Log In" else "Create Account", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            TextButton(onClick = { challengeId = null; otpCode = "" }) {
+                                Text("Back", color = TextSub)
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = contact,
+                                onValueChange = { contact = it },
+                                label = { Text("Email or Mobile Number") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text("Username") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = displayName,
+                                onValueChange = { displayName = it },
+                                label = { Text("Your Name (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = { Text("Password") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        try {
+                                            val res = SynloApi.startRegister(contact, username, displayName, password)
+                                            challengeId = res.challengeId
+                                            otpCode = res.code.orEmpty()
+                                            onError(res.code?.let { "Code: $it" } ?: "Code sent to ${res.contactMasked}")
+                                        } catch (e: Exception) {
+                                            onError(e.message ?: "Please check your details")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                            ) {
+                                Text("Continue", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            value = identifier,
+                            onValueChange = { identifier = it },
+                            label = { Text("Email, Mobile, or Username") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    try {
+                                        val (t, u) = SynloApi.login(identifier, password)
+                                        onAuthSuccess(t, u)
+                                    } catch (e: Exception) {
+                                        onError(e.message ?: "Could not log in")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                        ) {
+                            Text("Log In", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

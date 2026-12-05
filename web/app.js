@@ -3,6 +3,7 @@
   user: null,
   friends: [],
   unseen: [],
+  pendingChallengeId: "",
   anonId: localStorage.getItem("synlo_anon_id") || ("anon_" + crypto.randomUUID().slice(0, 8)),
   anonName: "Guest",
   theme: localStorage.getItem("synlo_theme") || "dark",
@@ -29,10 +30,15 @@ const tabSignup = document.getElementById("tabSignup");
 const tabAnon = document.getElementById("tabAnon");
 const loginForm = document.getElementById("loginForm");
 const signupForm = document.getElementById("signupForm");
+const otpForm = document.getElementById("otpForm");
+const otpPromptLabel = document.getElementById("otpPromptLabel");
+const otpCodeInput = document.getElementById("otpCodeInput");
+const otpBackBtn = document.getElementById("otpBackBtn");
 const anonPanel = document.getElementById("anonPanel");
 
-const loginUser = document.getElementById("loginUser");
+const loginIdentifier = document.getElementById("loginIdentifier");
 const loginPass = document.getElementById("loginPass");
+const signupContact = document.getElementById("signupContact");
 const signupUser = document.getElementById("signupUser");
 const signupName = document.getElementById("signupName");
 const signupPass = document.getElementById("signupPass");
@@ -134,7 +140,7 @@ function showToast(msg) {
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 2300);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
 function openLightbox(src) {
@@ -174,12 +180,19 @@ function selectEntryTab(tab) {
   tabSignup.classList.toggle("active", tab === "signup");
   tabAnon.classList.toggle("active", tab === "anon");
   loginForm.classList.toggle("hidden", tab !== "login");
-  signupForm.classList.toggle("hidden", tab !== "signup");
+  signupForm.classList.toggle("hidden", tab !== "signup" || Boolean(state.pendingChallengeId));
+  otpForm.classList.toggle("hidden", tab !== "signup" || !state.pendingChallengeId);
   anonPanel.classList.toggle("hidden", tab !== "anon");
 }
 tabLogin.onclick = () => selectEntryTab("login");
 tabSignup.onclick = () => selectEntryTab("signup");
 tabAnon.onclick = () => selectEntryTab("anon");
+
+otpBackBtn.onclick = () => {
+  state.pendingChallengeId = "";
+  otpCodeInput.value = "";
+  selectEntryTab("signup");
+};
 
 function headers() {
   return { "Content-Type": "application/json", Authorization: `Bearer ${state.token}` };
@@ -324,7 +337,7 @@ loginForm.addEventListener("submit", async (e) => {
   const res = await fetch("/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: loginUser.value.trim(), password: loginPass.value }),
+    body: JSON.stringify({ identifier: loginIdentifier.value.trim(), password: loginPass.value }),
   });
   const data = await res.json();
   if (!res.ok) return showToast(data.detail || "Could not log in");
@@ -339,23 +352,49 @@ loginForm.addEventListener("submit", async (e) => {
 
 signupForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const res = await fetch("/api/auth/register", {
+  const res = await fetch("/api/auth/register/start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      contact: signupContact.value.trim(),
       username: signupUser.value.trim(),
       display_name: signupName.value.trim(),
       password: signupPass.value,
     }),
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.detail || "Could not create account");
+  if (!res.ok) return showToast(data.detail || "Could not continue");
+  state.pendingChallengeId = data.challenge_id;
+  otpPromptLabel.textContent = `Code for ${data.contact_masked}`;
+  otpCodeInput.value = data.code || "";
+  selectEntryTab("signup");
+  if (data.code) {
+    showToast(`Verification code: ${data.code}`);
+  } else {
+    showToast("Verification code sent to your email");
+  }
+});
+
+otpForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const res = await fetch("/api/auth/register/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      challenge_id: state.pendingChallengeId,
+      otp_code: otpCodeInput.value.trim(),
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.detail || "Invalid code");
+  state.pendingChallengeId = "";
   state.token = data.token;
   state.user = data.user;
   state.friends = data.friends || [];
   state.unseen = data.unseen || [];
   localStorage.setItem("synlo_token", data.token);
   signupPass.value = "";
+  otpCodeInput.value = "";
   bindAccountUI();
 });
 

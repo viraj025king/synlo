@@ -1,8 +1,11 @@
 ﻿import hashlib
 import os
+import re
 import secrets
+import smtplib
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from pathlib import Path
 
 try:
@@ -17,9 +20,19 @@ DB_PATH = BASE_DIR / "synlo.db"
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 USE_PG = bool(DATABASE_URL)
 
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASS = os.getenv("SMTP_PASS", "").strip()
+SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER or "noreply@synlo.app").strip()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return _now().isoformat()
 
 
 def _hash_password(password: str, salt_hex: str | None = None) -> str:
@@ -44,6 +57,45 @@ def _sql(query: str) -> str:
 def _dm_code_for_pair(user_a: str, user_b: str) -> str:
     pair = sorted([user_a, user_b])
     return "DM-" + hashlib.sha256(f"{pair[0]}:{pair[1]}".encode()).hexdigest()[:8].upper()
+
+
+def normalize_contact(contact: str):
+    raw = (contact or "").strip()
+    if "@" in raw:
+        email = raw.lower()
+        if not re.match(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$", email):
+            return None, None, "Enter a valid email address or mobile number."
+        return "email", email, None
+
+    digits = re.sub(r"[^\d+]", "", raw)
+    if digits.startswith("+"):
+        digits_only = re.sub(r"\D", "", digits)
+        if len(digits_only) < 8 or len(digits_only) > 15:
+            return None, None, "Enter a valid mobile number with country code."
+        return "phone", f"+{digits_only}", None
+
+    digits_only = re.sub(r"\D", "", digits)
+    if len(digits_only) == 10:
+        return "phone", f"+91{digits_only}", None
+    if 8 <= len(digits_only) <= 15:
+        return "phone", f"+{digits_only}", None
+
+    return None, None, "Enter a valid email address or mobile number."
+
+
+def _send_email_otp(to_email: str, code: str) -> bool:
+    if not (SMTP_HOST and SMTP_USER and SMTP_PASS):
+        return False
+    msg = EmailMessage()
+    msg["Subject"] = "Your Synlo verification code"
+    msg["From"] = SMTP_FROM
+    msg["To"] = to_email
+    msg.set_content(f"Your Synlo verification code is {code}. It expires in 10 minutes.")
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as smtp:
+        smtp.starttls()
+        smtp.login(SMTP_USER, SMTP_PASS)
+        smtp.send_message(msg)
+    return True
 
 
 class _DB:
@@ -79,9 +131,33 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
             username TEXT UNIQUE NOT NULL,
+            email TEXT UNIQUE,
+            phone TEXT UNIQUE,
             display_name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
+            is_verified INTEGER DEFAULT 1,
             created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS otp_challenges (
+            challenge_id TEXT PRIMARY KEY,
+            contact_type TEXT NOT NULL,
+            contact_value TEXT NOT NULL,
+            username TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            otp_code TEXT NOT NULL,
+            attempts INTEGER DEFAULT 0,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS auth_attempts (
+            identifier TEXT PRIMARY KEY,
+            fail_count INTEGER DEFAULT 0,
+            locked_until TEXT
         )
     """)
     conn.execute("""
@@ -138,13 +214,65 @@ def init_db():
             created_at TEXT NOT NULL
         )
     """)
+    if USE_PG:
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT UNIQUE")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT UNIQUE")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified INTEGER DEFAULT 1")
     conn.commit()
     conn.close()
 
 
-def create_user(username: str, password: str, display_name: str = ""):
-    clean_user = username.strip().lower()
-    clean_display = (display_name or username).strip()[:24]
+def _check_login_lockout(identifier: str):
+    conn = _DB()
+    conn.execute("SELECT fail_count, locked_until FROM auth_attempts WHERE identifier = ?", (identifier,))
+    row = conn.cur.fetchone()
+    conn.close()
+    if row and row["locked_until"]:
+        try:
+            until = datetime.fromisoformat(row["locked_until"])
+            if until > _now():
+                secs = max(5, int((until - _now()).total_seconds()))
+                return f"Too many tries. Wait {secs} seconds and try again."
+        except Exception:
+            pass
+    return None
+
+
+def _record_login_failure(identifier: str):
+    conn = _DB()
+    conn.execute("SELECT fail_count FROM auth_attempts WHERE identifier = ?", (identifier,))
+    row = conn.cur.fetchone()
+    fails = (row["fail_count"] if row else 0) + 1
+    locked_until = (_now() + timedelta(seconds=60)).isoformat() if fails >= 5 else None
+    if USE_PG:
+        conn.execute(
+            """
+            INSERT INTO auth_attempts (identifier, fail_count, locked_until)
+            VALUES (?, ?, ?)
+            ON CONFLICT (identifier) DO UPDATE
+            SET fail_count = EXCLUDED.fail_count, locked_until = EXCLUDED.locked_until
+            """,
+            (identifier, fails, locked_until),
+        )
+    else:
+        conn.execute(
+            "INSERT OR REPLACE INTO auth_attempts (identifier, fail_count, locked_until) VALUES (?, ?, ?)",
+            (identifier, fails, locked_until),
+        )
+    conn.commit()
+    conn.close()
+
+
+def _clear_login_failures(identifier: str):
+    conn = _DB()
+    conn.execute("DELETE FROM auth_attempts WHERE identifier = ?", (identifier,))
+    conn.commit()
+    conn.close()
+
+
+def start_registration(username: str, contact: str, password: str, display_name: str = ""):
+    clean_user = (username or "").strip().lower()
+    clean_display = (display_name or username or "").strip()[:24]
     if len(clean_user) < 3 or len(clean_user) > 24:
         return None, "Username must be 3–24 characters."
     if not clean_user.replace("_", "").isalnum():
@@ -152,50 +280,164 @@ def create_user(username: str, password: str, display_name: str = ""):
     if len(password) < 6:
         return None, "Password must be at least 6 characters."
 
+    ctype, cval, c_err = normalize_contact(contact)
+    if c_err or not ctype or not cval:
+        return None, c_err or "Enter a valid email or mobile number."
+
     conn = _DB()
     conn.execute("SELECT id FROM users WHERE username = ?", (clean_user,))
     if conn.cur.fetchone():
         conn.close()
-        return None, "Username already taken."
+        return None, "Username is already taken."
 
-    user_id = secrets.token_hex(12)
-    now = _now_iso()
+    if ctype == "email":
+        conn.execute("SELECT id FROM users WHERE email = ?", (cval,))
+    else:
+        conn.execute("SELECT id FROM users WHERE phone = ?", (cval,))
+    if conn.cur.fetchone():
+        conn.close()
+        return None, "An account with this contact already exists."
+
+    challenge_id = secrets.token_hex(12)
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
+    now = _now()
+    expires = (now + timedelta(minutes=10)).isoformat()
+    pw_hash = _hash_password(password)
+
     conn.execute(
-        "INSERT INTO users (id, username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-        (user_id, clean_user, clean_display, _hash_password(password), now),
-    )
-    token = secrets.token_urlsafe(32)
-    conn.execute(
-        "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
-        (token, user_id, now),
+        """
+        INSERT INTO otp_challenges
+        (challenge_id, contact_type, contact_value, username, display_name, password_hash, otp_code, attempts, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        """,
+        (challenge_id, ctype, cval, clean_user, clean_display, pw_hash, otp_code, expires, now.isoformat()),
     )
     conn.commit()
     conn.close()
+
+    sent_via_smtp = False
+    if ctype == "email":
+        try:
+            sent_via_smtp = _send_email_otp(cval, otp_code)
+        except Exception:
+            sent_via_smtp = False
+
     return {
-        "token": token,
-        "user": {"id": user_id, "username": clean_user, "display_name": clean_display},
+        "challenge_id": challenge_id,
+        "contact_masked": cval,
+        "delivery": "email" if sent_via_smtp else "code",
+        "code": None if sent_via_smtp else otp_code,
     }, None
 
 
-def login_user(username: str, password: str):
-    clean_user = username.strip().lower()
+def verify_registration_otp(challenge_id: str, otp_code: str):
+    cid = (challenge_id or "").strip()
+    code_clean = re.sub(r"\D", "", otp_code or "")
+    if not cid or len(code_clean) != 6:
+        return None, "Enter the 6-digit code."
+
     conn = _DB()
-    conn.execute(
-        "SELECT id, username, display_name, password_hash FROM users WHERE username = ?",
-        (clean_user,),
-    )
-    row = conn.cur.fetchone()
-    if not row or not _verify_password(password, row["password_hash"]):
+    conn.execute("SELECT * FROM otp_challenges WHERE challenge_id = ?", (cid,))
+    ch = conn.cur.fetchone()
+    if not ch:
         conn.close()
-        return None, "Invalid username or password."
+        return None, "Verification request expired. Try signing up again."
+
+    if ch["attempts"] >= 5:
+        conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
+        conn.commit()
+        conn.close()
+        return None, "Too many wrong codes. Start sign up again."
+
+    try:
+        if datetime.fromisoformat(ch["expires_at"]) < _now():
+            conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
+            conn.commit()
+            conn.close()
+            return None, "Code expired. Start sign up again."
+    except Exception:
+        pass
+
+    if not secrets.compare_digest(code_clean, ch["otp_code"]):
+        conn.execute(
+            "UPDATE otp_challenges SET attempts = attempts + 1 WHERE challenge_id = ?",
+            (cid,),
+        )
+        conn.commit()
+        conn.close()
+        return None, "Incorrect code. Try again."
+
+    user_id = secrets.token_hex(12)
+    now_iso = _now_iso()
+    email_val = ch["contact_value"] if ch["contact_type"] == "email" else None
+    phone_val = ch["contact_value"] if ch["contact_type"] == "phone" else None
+
+    try:
+        conn.execute(
+            """
+            INSERT INTO users (id, username, email, phone, display_name, password_hash, is_verified, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (user_id, ch["username"], email_val, phone_val, ch["display_name"], ch["password_hash"], now_iso),
+        )
+    except Exception:
+        conn.close()
+        return None, "Account already exists with this username or contact."
 
     token = secrets.token_urlsafe(32)
     conn.execute(
         "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
-        (token, row["id"], _now_iso()),
+        (token, user_id, now_iso),
     )
+    conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
     conn.commit()
     conn.close()
+
+    return {
+        "token": token,
+        "user": {
+            "id": user_id,
+            "username": ch["username"],
+            "display_name": ch["display_name"],
+        },
+    }, None
+
+
+def login_user(identifier: str, password: str):
+    raw_id = (identifier or "").strip().lower().lstrip("@")
+    if not raw_id:
+        return None, "Enter your email, mobile number, or username."
+
+    lock_err = _check_login_lockout(raw_id)
+    if lock_err:
+        return None, lock_err
+
+    ctype, norm_contact, _ = normalize_contact(raw_id)
+    conn = _DB()
+    if ctype == "email":
+        conn.execute("SELECT id, username, display_name, password_hash FROM users WHERE email = ?", (norm_contact,))
+    elif ctype == "phone":
+        conn.execute("SELECT id, username, display_name, password_hash FROM users WHERE phone = ?", (norm_contact,))
+    else:
+        conn.execute("SELECT id, username, display_name, password_hash FROM users WHERE username = ?", (raw_id,))
+
+    row = conn.cur.fetchone()
+    conn.close()
+
+    if not row or not _verify_password(password, row["password_hash"]):
+        _record_login_failure(raw_id)
+        return None, "Invalid sign-in details or password."
+
+    _clear_login_failures(raw_id)
+    token = secrets.token_urlsafe(32)
+    conn2 = _DB()
+    conn2.execute(
+        "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+        (token, row["id"], _now_iso()),
+    )
+    conn2.commit()
+    conn2.close()
+
     return {
         "token": token,
         "user": {
@@ -284,7 +526,7 @@ def add_friend_chat(user_id: str, friend_username: str):
     )
     if conn.cur.fetchone():
         conn.close()
-        return None, f"You blocked @{clean_friend}. Unblock first to save as friend."
+        return None, f"You blocked @{clean_friend}."
 
     dm_code = _dm_code_for_pair(user_id, friend["id"])
     now = _now_iso()
@@ -443,7 +685,7 @@ def handle_unseen_action(user_id: str, sender_id: str, action: str):
     sender = conn.cur.fetchone()
     if not sender:
         conn.close()
-        return None, "User not found."
+        return None, "Person not found."
 
     now = _now_iso()
     dm_code = _dm_code_for_pair(user_id, sender_id)
@@ -514,7 +756,7 @@ def handle_unseen_action(user_id: str, sender_id: str, action: str):
         return {"blocked": True}, None
 
     conn.close()
-    return None, "Invalid action."
+    return None, "Could not complete action."
 
 
 def save_message(room_code: str, sender_id: str, sender_name: str, content: str = "", image_data: str = ""):

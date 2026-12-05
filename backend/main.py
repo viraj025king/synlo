@@ -15,7 +15,7 @@ import database as db
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR.parent / "web"
 
-app = FastAPI(title="Synlo", version="4.2.0")
+app = FastAPI(title="Synlo", version="4.5.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -31,14 +31,20 @@ def startup():
     db.init_db()
 
 
-class RegisterRequest(BaseModel):
+class RegisterStartRequest(BaseModel):
     username: str
+    contact: str
     password: str
     display_name: str = ""
 
 
+class RegisterVerifyRequest(BaseModel):
+    challenge_id: str
+    otp_code: str
+
+
 class LoginRequest(BaseModel):
-    username: str
+    identifier: str
     password: str
 
 
@@ -64,7 +70,7 @@ def _extract_token(authorization: Optional[str]) -> str:
 def _require_user(authorization: Optional[str]) -> dict:
     user = db.get_user_by_token(_extract_token(authorization))
     if not user:
-        raise HTTPException(status_code=401, detail="Sign in required.")
+        raise HTTPException(status_code=401, detail="Please log in first.")
     return user
 
 
@@ -117,17 +123,31 @@ def health():
     return {"status": "ok", "service": "synlo", "storage": "postgres" if db.USE_PG else "sqlite"}
 
 
-@app.post("/api/auth/register")
-def register(req: RegisterRequest):
-    res, err = db.create_user(req.username, req.password, req.display_name)
+@app.post("/api/auth/register/start")
+def register_start(req: RegisterStartRequest):
+    res, err = db.start_registration(req.username, req.contact, req.password, req.display_name)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    return {"token": res["token"], "user": res["user"], "friends": [], "unseen": []}
+    return res
+
+
+@app.post("/api/auth/register/verify")
+def register_verify(req: RegisterVerifyRequest):
+    res, err = db.verify_registration_otp(req.challenge_id, req.otp_code)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    uid = res["user"]["id"]
+    return {
+        "token": res["token"],
+        "user": res["user"],
+        "friends": db.get_friends(uid),
+        "unseen": db.get_unseen_requests(uid),
+    }
 
 
 @app.post("/api/auth/login")
 def login(req: LoginRequest):
-    res, err = db.login_user(req.username, req.password)
+    res, err = db.login_user(req.identifier, req.password)
     if err:
         raise HTTPException(status_code=401, detail=err)
     uid = res["user"]["id"]
@@ -210,7 +230,7 @@ async def ws_chat(websocket: WebSocket, room_code: str):
         sender_name = user["display_name"]
     else:
         client_id = websocket.query_params.get("anon_id") or ("anon_" + secrets.token_hex(6))
-        sender_name = (websocket.query_params.get("anon_name") or "Anonymous").strip()[:24] or "Anonymous"
+        sender_name = (websocket.query_params.get("anon_name") or "Guest").strip()[:24] or "Guest"
         db.ensure_room(code, f"Anon {code}", is_anonymous=True)
 
     await manager.connect(code, websocket, client_id, sender_name)
