@@ -1,9 +1,11 @@
 ﻿import hashlib
+import json
 import os
 import re
 import secrets
 import smtplib
 import sqlite3
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
@@ -26,6 +28,16 @@ SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASS = os.getenv("SMTP_PASS", "").strip()
 SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER or "noreply@synlo.app").strip()
 
+SMS_WEBHOOK_URL = os.getenv("SMS_WEBHOOK_URL", "").strip()
+SMS_WEBHOOK_TOKEN = os.getenv("SMS_WEBHOOK_TOKEN", "").strip()
+
+# Disabled by default so OTP codes remain private and are never returned to clients.
+ALLOW_DEV_OTP_FALLBACK = os.getenv("ALLOW_DEV_OTP_FALLBACK", "false").strip().lower() == "true"
+
+OTP_PURPOSE_ACCOUNT_AUTH = "account_auth"
+OTP_TTL_MINUTES = 10
+OTP_MAX_ATTEMPTS = 5
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -35,16 +47,16 @@ def _now_iso() -> str:
     return _now().isoformat()
 
 
-def _hash_password(password: str, salt_hex: str | None = None) -> str:
+def _hash_secret(secret_value: str, salt_hex: str | None = None) -> str:
     salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+    dk = hashlib.pbkdf2_hmac("sha256", secret_value.encode("utf-8"), salt, 120_000)
     return f"{salt.hex()}${dk.hex()}"
 
 
-def _verify_password(password: str, stored_hash: str) -> bool:
+def _verify_secret(secret_value: str, stored_hash: str) -> bool:
     try:
         salt_hex, expected_hex = stored_hash.split("$", 1)
-        computed = _hash_password(password, salt_hex).split("$", 1)[1]
+        computed = _hash_secret(secret_value, salt_hex).split("$", 1)[1]
         return secrets.compare_digest(computed, expected_hex)
     except Exception:
         return False
@@ -83,22 +95,50 @@ def normalize_contact(contact: str):
     return None, None, "Enter a valid email address or mobile number."
 
 
-def _send_email_otp(to_email: str, code: str) -> bool:
+def _deliver_email_otp(to_email: str, code: str) -> tuple[bool, str | None]:
     if not (SMTP_HOST and SMTP_USER and SMTP_PASS):
-        return False
-    msg = EmailMessage()
-    msg["Subject"] = "Your Synlo verification code"
-    msg["From"] = SMTP_FROM
-    msg["To"] = to_email
-    msg.set_content(f"Your Synlo verification code is {code}. It expires in 10 minutes.")
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as smtp:
-        smtp.starttls()
-        smtp.login(SMTP_USER, SMTP_PASS)
-        smtp.send_message(msg)
-    return True
+        return False, "Email OTP provider is not configured on the server."
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = "Synlo account verification code"
+        msg["From"] = SMTP_FROM
+        msg["To"] = to_email
+        msg.set_content(
+            f"Your Synlo account verification code is {code}.\n"
+            f"It expires in {OTP_TTL_MINUTES} minutes and can only be used to verify your Synlo account."
+        )
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as smtp:
+            smtp.starttls()
+            smtp.login(SMTP_USER, SMTP_PASS)
+            smtp.send_message(msg)
+        return True, None
+    except Exception:
+        return False, "Could not send email verification code. Check SMTP settings."
 
 
-def _generate_unique_handle(conn, contact_type: str, contact_value: str) -> str:
+def _deliver_sms_otp(to_phone: str, code: str) -> tuple[bool, str | None]:
+    if not SMS_WEBHOOK_URL:
+        return False, "Phone OTP provider is not configured on the server."
+    try:
+        payload = json.dumps({
+            "to": to_phone,
+            "code": code,
+            "purpose": OTP_PURPOSE_ACCOUNT_AUTH,
+            "message": f"Your Synlo account verification code is {code}. Valid for {OTP_TTL_MINUTES} minutes."
+        }).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if SMS_WEBHOOK_TOKEN:
+            headers["Authorization"] = f"Bearer {SMS_WEBHOOK_TOKEN}"
+        req = urllib.request.Request(SMS_WEBHOOK_URL, data=payload, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if 200 <= resp.status < 300:
+                return True, None
+            return False, "Phone OTP provider rejected the request."
+    except Exception:
+        return False, "Could not send phone verification code. Check SMS webhook settings."
+
+
+def _generate_unique_handle(conn, contact_value: str) -> str:
     base = re.sub(r"[^a-z0-9]", "", contact_value.split("@")[0].lower())[:16]
     if len(base) < 3:
         base = "user"
@@ -154,12 +194,13 @@ def init_db():
     conn.execute("""
         CREATE TABLE IF NOT EXISTS otp_challenges (
             challenge_id TEXT PRIMARY KEY,
+            purpose TEXT NOT NULL,
             contact_type TEXT NOT NULL,
             contact_value TEXT NOT NULL,
             username TEXT NOT NULL,
             display_name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
-            otp_code TEXT NOT NULL,
+            otp_code_hash TEXT NOT NULL,
             attempts INTEGER DEFAULT 0,
             expires_at TEXT NOT NULL,
             created_at TEXT NOT NULL
@@ -230,6 +271,8 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT UNIQUE")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT UNIQUE")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified INTEGER DEFAULT 1")
+        conn.execute("ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS purpose TEXT DEFAULT 'account_auth'")
+        conn.execute("ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS otp_code_hash TEXT")
     conn.commit()
     conn.close()
 
@@ -288,7 +331,7 @@ def start_registration(contact: str, password: str, display_name: str = ""):
 
     ctype, cval, c_err = normalize_contact(contact)
     if c_err or not ctype or not cval:
-        return None, c_err or "Enter a valid email or mobile number."
+        return None, c_err or "Enter a valid email address or mobile number."
 
     conn = _DB()
     if ctype == "email":
@@ -299,40 +342,60 @@ def start_registration(contact: str, password: str, display_name: str = ""):
         conn.close()
         return None, "An account with this email or mobile number already exists."
 
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
+    if ctype == "email":
+        delivered, delivery_err = _deliver_email_otp(cval, otp_code)
+    else:
+        delivered, delivery_err = _deliver_sms_otp(cval, otp_code)
+
+    if not delivered and not ALLOW_DEV_OTP_FALLBACK:
+        conn.close()
+        return None, delivery_err or "Verification code delivery is unavailable right now."
+
     clean_display = (display_name or "").strip()[:24]
     if not clean_display:
         clean_display = cval.split("@")[0][:24] if ctype == "email" else cval[-10:]
-    generated_username = _generate_unique_handle(conn, ctype, cval)
+    generated_username = _generate_unique_handle(conn, cval)
 
-    challenge_id = secrets.token_hex(12)
-    otp_code = f"{secrets.randbelow(900000) + 100000}"
+    challenge_id = secrets.token_hex(16)
     now = _now()
-    expires = (now + timedelta(minutes=10)).isoformat()
-    pw_hash = _hash_password(password)
+    expires = (now + timedelta(minutes=OTP_TTL_MINUTES)).isoformat()
+    pw_hash = _hash_secret(password)
+    otp_hash = _hash_secret(f"{OTP_PURPOSE_ACCOUNT_AUTH}:{cval}:{otp_code}")
 
+    # Replace any earlier pending account_auth challenge for the same contact.
+    conn.execute(
+        "DELETE FROM otp_challenges WHERE contact_type = ? AND contact_value = ? AND purpose = ?",
+        (ctype, cval, OTP_PURPOSE_ACCOUNT_AUTH),
+    )
     conn.execute(
         """
         INSERT INTO otp_challenges
-        (challenge_id, contact_type, contact_value, username, display_name, password_hash, otp_code, attempts, expires_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        (challenge_id, purpose, contact_type, contact_value, username, display_name, password_hash, otp_code_hash, attempts, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         """,
-        (challenge_id, ctype, cval, generated_username, clean_display, pw_hash, otp_code, expires, now.isoformat()),
+        (
+            challenge_id,
+            OTP_PURPOSE_ACCOUNT_AUTH,
+            ctype,
+            cval,
+            generated_username,
+            clean_display,
+            pw_hash,
+            otp_hash,
+            expires,
+            now.isoformat(),
+        ),
     )
     conn.commit()
     conn.close()
 
-    sent_via_smtp = False
-    if ctype == "email":
-        try:
-            sent_via_smtp = _send_email_otp(cval, otp_code)
-        except Exception:
-            sent_via_smtp = False
-
     return {
         "challenge_id": challenge_id,
+        "purpose": OTP_PURPOSE_ACCOUNT_AUTH,
         "contact_masked": cval,
-        "delivery": "email" if sent_via_smtp else "code",
-        "code": None if sent_via_smtp else otp_code,
+        "delivery": ctype if delivered else "dev",
+        "code": otp_code if (not delivered and ALLOW_DEV_OTP_FALLBACK) else None,
     }, None
 
 
@@ -340,16 +403,19 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
     cid = (challenge_id or "").strip()
     code_clean = re.sub(r"\D", "", otp_code or "")
     if not cid or len(code_clean) != 6:
-        return None, "Enter the 6-digit code."
+        return None, "Enter the 6-digit verification code."
 
     conn = _DB()
-    conn.execute("SELECT * FROM otp_challenges WHERE challenge_id = ?", (cid,))
+    conn.execute(
+        "SELECT * FROM otp_challenges WHERE challenge_id = ? AND purpose = ?",
+        (cid, OTP_PURPOSE_ACCOUNT_AUTH),
+    )
     ch = conn.cur.fetchone()
     if not ch:
         conn.close()
-        return None, "Verification request expired. Try signing up again."
+        return None, "Verification request is invalid or expired. Start sign up again."
 
-    if ch["attempts"] >= 5:
+    if ch["attempts"] >= OTP_MAX_ATTEMPTS:
         conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
         conn.commit()
         conn.close()
@@ -360,18 +426,39 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
             conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
             conn.commit()
             conn.close()
-            return None, "Code expired. Start sign up again."
+            return None, "Verification code expired. Start sign up again."
     except Exception:
-        pass
+        conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
+        conn.commit()
+        conn.close()
+        return None, "Verification request expired. Start sign up again."
 
-    if not secrets.compare_digest(code_clean, ch["otp_code"]):
+    expected_material = f"{OTP_PURPOSE_ACCOUNT_AUTH}:{ch['contact_value']}:{code_clean}"
+    if not _verify_secret(expected_material, ch["otp_code_hash"]):
+        next_attempts = ch["attempts"] + 1
+        if next_attempts >= OTP_MAX_ATTEMPTS:
+            conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
+            conn.commit()
+            conn.close()
+            return None, "Too many wrong codes. Start sign up again."
         conn.execute(
-            "UPDATE otp_challenges SET attempts = attempts + 1 WHERE challenge_id = ?",
-            (cid,),
+            "UPDATE otp_challenges SET attempts = ? WHERE challenge_id = ?",
+            (next_attempts, cid),
         )
         conn.commit()
         conn.close()
-        return None, "Incorrect code. Try again."
+        return None, "Incorrect verification code. Try again."
+
+    # Double-check contact uniqueness right before creating the authenticated account.
+    if ch["contact_type"] == "email":
+        conn.execute("SELECT id FROM users WHERE email = ?", (ch["contact_value"],))
+    else:
+        conn.execute("SELECT id FROM users WHERE phone = ?", (ch["contact_value"],))
+    if conn.cur.fetchone():
+        conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
+        conn.commit()
+        conn.close()
+        return None, "An account with this email or mobile number already exists."
 
     user_id = secrets.token_hex(12)
     now_iso = _now_iso()
@@ -390,12 +477,14 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
         conn.close()
         return None, "Account already exists with this email or mobile number."
 
+    # Consume challenge once so it can never be replayed.
+    conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
+
     token = secrets.token_urlsafe(32)
     conn.execute(
         "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
         (token, user_id, now_iso),
     )
-    conn.execute("DELETE FROM otp_challenges WHERE challenge_id = ?", (cid,))
     conn.commit()
     conn.close()
 
@@ -430,7 +519,7 @@ def login_user(identifier: str, password: str):
     row = conn.cur.fetchone()
     conn.close()
 
-    if not row or not _verify_password(password, row["password_hash"]):
+    if not row or not _verify_secret(password, row["password_hash"]):
         _record_login_failure(raw_id)
         return None, "Invalid sign-in details or password."
 

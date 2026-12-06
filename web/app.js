@@ -373,7 +373,7 @@ signupForm.addEventListener("submit", async (e) => {
   if (!res.ok) return showToast(data.detail || "Could not continue");
   state.pendingChallengeId = data.challenge_id;
   otpPromptLabel.textContent = `Code for ${data.contact_masked}`;
-  otpCodeInput.value = data.code || "";
+  otpCodeInput.value = "";
   selectEntryTab("signup");
   if (data.code) {
     showToast(`Verification code: ${data.code}`);
@@ -760,3 +760,4 @@ function setButtonLoading(btn, isLoading, loadingLabel) {
     }
   }
 }
+

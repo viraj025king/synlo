@@ -835,7 +835,7 @@ private fun AuthEntryScreen(
                                         try {
                                             val res = SynloApi.startRegister(contact, displayName, password)
                                             challengeId = res.challengeId
-                                            otpCode = res.code.orEmpty()
+                                            otpCode = ""
                                             onError(res.code?.let { "Code: $it" } ?: "Code sent to ${res.contactMasked}")
                                         } catch (e: Exception) {
                                             onError(e.message ?: "Check details")
@@ -1467,3 +1467,4 @@ private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
         null
     }
 }
+
