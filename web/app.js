@@ -750,7 +750,7 @@ function setButtonLoading(btn, isLoading, loadingLabel) {
     btn.classList.add("loading");
     btn.disabled = true;
     const label = loadingLabel || btn.textContent.trim() || "Loading";
-    btn.innerHTML = <span class="btn-spinner" aria-hidden="true"></span><span></span>;
+    btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>${label}</span>`;
   } else {
     btn.classList.remove("loading");
     btn.disabled = false;
