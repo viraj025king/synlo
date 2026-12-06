@@ -27,6 +27,7 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASS = os.getenv("SMTP_PASS", "").strip()
 SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER or "noreply@synlo.app").strip()
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
 
 SMS_WEBHOOK_URL = os.getenv("SMS_WEBHOOK_URL", "").strip()
 SMS_WEBHOOK_TOKEN = os.getenv("SMS_WEBHOOK_TOKEN", "").strip()
@@ -96,23 +97,50 @@ def normalize_contact(contact: str):
 
 
 def _deliver_email_otp(to_email: str, code: str) -> tuple[bool, str | None]:
+    subject = "Synlo account verification code"
+    body = (
+        f"Your Synlo account verification code is {code}.\n"
+        f"It expires in {OTP_TTL_MINUTES} minutes and can only be used to verify your Synlo account."
+    )
+    if RESEND_API_KEY:
+        try:
+            payload = json.dumps({
+                "from": SMTP_FROM,
+                "to": [to_email],
+                "subject": subject,
+                "text": body,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.resend.com/emails",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {RESEND_API_KEY}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if 200 <= resp.status < 300:
+                    return True, None
+            print(f"[OTP EMAIL ERROR] Resend non-2xx status: {resp.status}", flush=True)
+        except Exception as exc:
+            print(f"[OTP EMAIL ERROR] Resend failed: {type(exc).__name__}: {exc}", flush=True)
+
     if not (SMTP_HOST and SMTP_USER and SMTP_PASS):
         return False, "Email OTP provider is not configured on the server."
     try:
         msg = EmailMessage()
-        msg["Subject"] = "Synlo account verification code"
+        msg["Subject"] = subject
         msg["From"] = SMTP_FROM
         msg["To"] = to_email
-        msg.set_content(
-            f"Your Synlo account verification code is {code}.\n"
-            f"It expires in {OTP_TTL_MINUTES} minutes and can only be used to verify your Synlo account."
-        )
+        msg.set_content(body)
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as smtp:
             smtp.starttls()
             smtp.login(SMTP_USER, SMTP_PASS)
             smtp.send_message(msg)
         return True, None
-    except Exception:
+    except Exception as exc:
+        print(f"[OTP EMAIL ERROR] SMTP failed: {type(exc).__name__}: {exc}", flush=True)
         return False, "Could not send email verification code. Check SMTP settings."
 
 
