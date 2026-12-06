@@ -5,6 +5,7 @@ import re
 import secrets
 import smtplib
 import sqlite3
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -113,6 +114,7 @@ def _deliver_email_otp(to_email: str, code: str) -> tuple[bool, str | None]:
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {RESEND_API_KEY}",
+                    "User-Agent": "SynloApp/1.0",
                 },
                 method="POST",
             )
@@ -120,6 +122,9 @@ def _deliver_email_otp(to_email: str, code: str) -> tuple[bool, str | None]:
                 if 200 <= resp.status < 300:
                     return True, None
             print(f"[OTP EMAIL ERROR] Resend non-2xx status: {resp.status}", flush=True)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+            print(f"[OTP EMAIL ERROR] Resend HTTPError {exc.code}: {detail}", flush=True)
         except Exception as exc:
             print(f"[OTP EMAIL ERROR] Resend failed: {type(exc).__name__}: {exc}", flush=True)
 
