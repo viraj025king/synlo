@@ -897,3 +897,19 @@ def get_messages(room_code: str, limit: int = 200):
     rows = conn.cur.fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def reset_all_accounts():
+    conn = _DB()
+    for tbl in [
+        'sessions',
+        'otp_challenges',
+        'auth_attempts',
+        'friends',
+        'unseen_requests',
+        'blocked_users',
+        'users',
+    ]:
+        conn.execute(f'DELETE FROM {tbl}')
+    conn.commit()
+    conn.close()
