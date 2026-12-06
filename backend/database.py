@@ -98,11 +98,7 @@ def normalize_contact(contact: str):
 
 def _deliver_email_otp(to_email: str, code: str) -> tuple[bool, str | None]:
     subject = "Synlo account verification code"
-    body = (
-        f"Your Synlo account verification code is {code}.
-"
-        f"It expires in {OTP_TTL_MINUTES} minutes and can only be used to verify your Synlo account."
-    )
+    body = f"Your Synlo account verification code is {code}.\nIt expires in {OTP_TTL_MINUTES} minutes and can only be used to verify your Synlo account."
     if RESEND_API_KEY:
         try:
             payload = json.dumps({
