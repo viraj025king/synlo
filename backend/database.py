@@ -100,6 +100,26 @@ def normalize_contact(contact: str):
 def _deliver_email_otp(to_email: str, code: str) -> tuple[bool, str | None]:
     subject = "Synlo account verification code"
     body = f"Your Synlo account verification code is {code}.\nIt expires in {OTP_TTL_MINUTES} minutes and can only be used to verify your Synlo account."
+    ejs_service = os.getenv("EMAILJS_SERVICE_ID", "").strip()
+    ejs_template = os.getenv("EMAILJS_TEMPLATE_ID", "").strip()
+    ejs_pub = os.getenv("EMAILJS_PUBLIC_KEY", "").strip()
+    ejs_priv = os.getenv("EMAILJS_PRIVATE_KEY", "").strip()
+    if ejs_service and ejs_template and ejs_pub:
+        try:
+            e_body = {"service_id": ejs_service, "template_id": ejs_template, "user_id": ejs_pub, "template_params": {"email": to_email, "subject": subject, "message": body, "passcode": body, "time": "15 minutes"}}
+            if ejs_priv:
+                e_body["accessToken"] = ejs_priv
+            e_req = urllib.request.Request("https://api.emailjs.com/api/v1.0/email/send", data=json.dumps(e_body).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "SynloApp/1.0"}, method="POST")
+            with urllib.request.urlopen(e_req, timeout=10) as resp:
+                if 200 <= resp.status < 300:
+                    return True, None
+                detail = resp.read().decode("utf-8", errors="replace")
+                print(f"[OTP EMAIL ERROR] EmailJS non-2xx {resp.status}: {detail}", flush=True)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+            print(f"[OTP EMAIL ERROR] EmailJS HTTPError {exc.code}: {detail}", flush=True)
+        except Exception as exc:
+            print(f"[OTP EMAIL ERROR] EmailJS failed: {type(exc).__name__}: {exc}", flush=True)
     if RESEND_API_KEY:
         try:
             payload = json.dumps({
