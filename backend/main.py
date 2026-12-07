@@ -168,6 +168,16 @@ def me(authorization: Optional[str] = Header(default=None)):
     }
 
 
+
+@app.delete("/api/auth/account")
+def delete_account(authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    tok = _extract_token(authorization)
+    ok = db.delete_user_account(user["id"], tok)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return {"ok": True, "message": "Account permanently deleted."}
+
 @app.post("/api/auth/logout")
 def logout(authorization: Optional[str] = Header(default=None)):
     token = _extract_token(authorization)

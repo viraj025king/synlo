@@ -611,6 +611,49 @@ def get_user_by_token(token: str):
     return dict(row) if row else None
 
 
+
+def delete_user_account(user_id: str, token: str = "") -> bool:
+    uid = (user_id or "").strip()
+    if not uid:
+        return False
+    conn = _DB()
+    try:
+        conn.execute("SELECT id, email, phone FROM users WHERE id = ?", (uid,))
+        user_row = conn.cur.fetchone()
+        if not user_row:
+            conn.close()
+            return False
+
+        identifiers = [uid]
+        for col in ("email", "phone"):
+            val = (user_row[col] if isinstance(user_row, dict) else None) or ""
+            val = val.strip().lower()
+            if val:
+                identifiers.append(val)
+                conn.execute("DELETE FROM otp_challenges WHERE LOWER(contact_value) = ?", (val,))
+
+        for ident in identifiers:
+            conn.execute("DELETE FROM auth_attempts WHERE LOWER(identifier) = ?", (ident.lower(),))
+
+        if token:
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+        conn.execute("DELETE FROM friends WHERE user_id = ? OR friend_user_id = ?", (uid, uid))
+        conn.execute("DELETE FROM unseen_requests WHERE recipient_id = ? OR sender_id = ?", (uid, uid))
+        conn.execute("DELETE FROM blocked_users WHERE user_id = ? OR blocked_user_id = ?", (uid, uid))
+        conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+        deleted = conn.cur.rowcount > 0
+        conn.commit()
+        conn.close()
+        return deleted
+    except Exception:
+        try:
+            conn.rollback()
+            conn.close()
+        except Exception:
+            pass
+        raise
+
 def delete_session(token: str):
     conn = _DB()
     conn.execute("DELETE FROM sessions WHERE token = ?", (token,))

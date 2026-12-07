@@ -432,6 +432,65 @@ addFriendForm.addEventListener("submit", async (e) => {
   if (data.friend) openFriendChat(data.friend);
 });
 
+
+const settingsModal = document.getElementById("settingsModal");
+const openSettingsBtn = document.getElementById("openSettingsBtn");
+const closeSettingsModalBtn = document.getElementById("closeSettingsModalBtn");
+const settingsAccountMeta = document.getElementById("settingsAccountMeta");
+const deleteConfirmInput = document.getElementById("deleteConfirmInput");
+const confirmDeleteAccountBtn = document.getElementById("confirmDeleteAccountBtn");
+
+function openSettingsModal() {
+  if (!settingsModal) return;
+  if (settingsAccountMeta && state.user) {
+    settingsAccountMeta.textContent = state.user.email || state.user.username || "Manage your Synlo account";
+  }
+  if (deleteConfirmInput) deleteConfirmInput.value = "";
+  settingsModal.classList.remove("hidden");
+}
+
+if (openSettingsBtn) openSettingsBtn.onclick = openSettingsModal;
+if (closeSettingsModalBtn) closeSettingsModalBtn.onclick = () => settingsModal.classList.add("hidden");
+
+if (confirmDeleteAccountBtn) {
+  confirmDeleteAccountBtn.onclick = async () => {
+    const typed = (deleteConfirmInput ? deleteConfirmInput.value : "").trim();
+    if (typed !== "DELETE") {
+      return showToast("Type DELETE to confirm permanent account deletion.");
+    }
+    confirmDeleteAccountBtn.disabled = true;
+    const prevLabel = confirmDeleteAccountBtn.textContent;
+    confirmDeleteAccountBtn.textContent = "Deleting...";
+    try {
+      const res = await fetch("/api/auth/account", {
+        method: "DELETE",
+        headers: headers(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Could not delete account.");
+      }
+      if (state.ws) {
+        try { state.ws.close(); } catch {}
+        state.ws = null;
+      }
+      localStorage.removeItem("synlo_token");
+      state.token = "";
+      state.user = null;
+      state.friends = [];
+      state.unseen = [];
+      if (settingsModal) settingsModal.classList.add("hidden");
+      showToast("Account permanently deleted.");
+      showEntry();
+    } catch (err) {
+      showToast(err.message || "Could not delete account.");
+    } finally {
+      confirmDeleteAccountBtn.disabled = false;
+      confirmDeleteAccountBtn.textContent = prevLabel;
+    }
+  };
+}
+
 logoutBtn.onclick = async () => {
   try { await fetch("/api/auth/logout", { method: "POST", headers: headers() }); } catch {}
   localStorage.removeItem("synlo_token");
