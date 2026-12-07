@@ -455,7 +455,7 @@ if (closeSettingsModalBtn) closeSettingsModalBtn.onclick = () => settingsModal.c
 if (confirmDeleteAccountBtn) {
   confirmDeleteAccountBtn.onclick = async () => {
     const typed = (deleteConfirmInput ? deleteConfirmInput.value : "").trim();
-    if (typed !== "DELETE") {
+    if (typed.toUpperCase() !== "DELETE") {
       return showToast("Type DELETE to confirm permanent account deletion.");
     }
     confirmDeleteAccountBtn.disabled = true;
