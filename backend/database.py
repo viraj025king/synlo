@@ -626,7 +626,7 @@ def delete_user_account(user_id: str, token: str = "") -> bool:
 
         identifiers = [uid]
         for col in ("email", "phone"):
-            val = (user_row[col] if isinstance(user_row, dict) else None) or ""
+            val = (user_row[col] if user_row and col in user_row.keys() else None) or ""
             val = val.strip().lower()
             if val:
                 identifiers.append(val)
