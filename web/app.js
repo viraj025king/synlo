@@ -1,3 +1,17 @@
+
+function synloTickHtml(state) {
+  if (state === "sent") return '<span class="msg-meta"><span class="msg-tick sent" title="Sent">&#10003;</span></span>';
+  if (state === "seen") return '<span class="msg-meta"><span class="msg-tick seen" title="Seen">&#10003;&#10003;</span></span>';
+  return '<span class="msg-meta"><span class="msg-tick delivered" title="Delivered">&#10003;&#10003;</span></span>';
+}
+function synloMarkAllSentTicks(state) {
+  document.querySelectorAll(".msg-tick").forEach((el) => {
+    el.classList.remove("sent", "delivered", "seen");
+    el.classList.add(state);
+    el.innerHTML = state === "sent" ? "&#10003;" : "&#10003;&#10003;";
+  });
+}
+
 ﻿const state = {
   token: localStorage.getItem("synlo_token") || "",
   user: null,
@@ -636,6 +650,8 @@ function connectWs(code, isAnon) {
   state.ws = ws;
 
   ws.onopen = () => {
+    const _rid = state.activeChat?.isAnon ? state.anonId : state.user?.id;
+    try { state.ws.send(JSON.stringify({ type: "read", reader_id: _rid || "" })); } catch (_) {}
     statusDot.classList.add("online");
     presenceText.textContent = "Online";
   };
@@ -715,8 +731,15 @@ function appendMessage(msg) {
 
   const tm = document.createElement("span");
   tm.className = "msg-time";
-  tm.textContent = new Date(msg.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const parsedTime = msg.created_at ? new Date(msg.created_at) : new Date();
+  tm.textContent = isNaN(parsedTime.getTime())
+    ? String(msg.created_at || "")
+    : parsedTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   bubble.appendChild(tm);
+  if (isSent) {
+    const tickState = msg._tickState || (msg.seen ? "seen" : "delivered");
+    tm.insertAdjacentHTML("beforeend", synloTickHtml(tickState));
+  }
 
   row.appendChild(bubble);
   messagesContainer.appendChild(row);
