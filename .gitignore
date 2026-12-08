@@ -3,3 +3,9 @@
 backend/synlo.db
 backend/uploads/*
 !backend/uploads/.gitkeep
+
+*.apk
+android/.gradle/
+android/app/build/
+.vscode/
+
