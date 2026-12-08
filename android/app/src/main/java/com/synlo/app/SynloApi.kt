@@ -1,4 +1,4 @@
-﻿package com.synlo.app
+package com.synlo.app
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -39,6 +42,12 @@ data class UnseenItem(
     val lastMessage: String
 )
 
+enum class DeliveryState {
+    SENT,       // Single gray tick: sent from this device
+    DELIVERED,  // Double gray tick: received by server / peer
+    SEEN        // Double purple tick: seen by recipient
+}
+
 data class ChatMessage(
     val id: String,
     val roomCode: String,
@@ -46,7 +55,9 @@ data class ChatMessage(
     val senderName: String,
     val content: String,
     val imageData: String,
-    val createdAt: String
+    val createdAt: String,
+    val deliveryState: DeliveryState = DeliveryState.DELIVERED,
+    val clientNonce: String = ""
 )
 
 data class ActiveChatTarget(
@@ -62,6 +73,13 @@ data class OtpStartResult(
     val challengeId: String,
     val contactMasked: String,
     val code: String?
+)
+
+data class PreloadedDashboard(
+    val user: UserProfile,
+    val friends: List<FriendItem>,
+    val unseen: List<UnseenItem>,
+    val roomMessages: Map<String, List<ChatMessage>>
 )
 
 object SynloApi {
@@ -178,6 +196,44 @@ object SynloApi {
             }
         }
 
+    suspend fun preloadDashboardData(token: String): PreloadedDashboard = coroutineScope {
+        val (user, friends, unseen) = fetchAccountInbox(token)
+        val roomCodes = (friends.map { it.dmRoomCode } + unseen.map { it.dmRoomCode })
+            .distinct()
+            .take(10)
+        val preloadedPairs = roomCodes.map { code ->
+            async(Dispatchers.IO) {
+                val msgs = try {
+                    fetchMessages(code)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                code to msgs
+            }
+        }.awaitAll()
+        PreloadedDashboard(
+            user = user,
+            friends = friends,
+            unseen = unseen,
+            roomMessages = preloadedPairs.toMap()
+        )
+    }
+
+    suspend fun deleteAccount(token: String): Unit = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$BASE_URL/api/auth/account")
+            .addHeader("Authorization", "Bearer $token")
+            .delete()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val obj = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
+            if (!resp.isSuccessful) {
+                throw Exception(obj.optString("detail", "Could not delete account"))
+            }
+        }
+    }
+
     suspend fun addFriend(token: String, username: String): Pair<List<FriendItem>, List<UnseenItem>> =
         withContext(Dispatchers.IO) {
             val payload = JSONObject().put("username", username.trim())
@@ -248,6 +304,7 @@ object SynloApi {
         onOpen: () -> Unit,
         onMessage: (ChatMessage) -> Unit,
         onPresence: (Int) -> Unit,
+        onSeenReceipt: (String) -> Unit,
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder().url("$WS_BASE_URL/ws/$roomCode?$query").build()
@@ -264,6 +321,10 @@ object SynloApi {
                         onMessage(parseSingleMessage(m))
                     }
                     "presence" -> onPresence(obj.optInt("count", 1))
+                    "read", "seen" -> {
+                        val readerId = obj.optString("reader_id", obj.optString("user_id", ""))
+                        onSeenReceipt(readerId)
+                    }
                 }
             }
 
@@ -324,6 +385,7 @@ object SynloApi {
     }
 
     private fun parseSingleMessage(m: JSONObject): ChatMessage {
+        val isSeenFlag = m.optBoolean("seen", false) || m.optString("status") == "seen"
         return ChatMessage(
             id = m.optString("id", java.util.UUID.randomUUID().toString()),
             roomCode = m.optString("room_code", ""),
@@ -331,7 +393,9 @@ object SynloApi {
             senderName = m.optString("sender_name", ""),
             content = m.optString("content", ""),
             imageData = m.optString("image_data", ""),
-            createdAt = m.optString("created_at", "")
+            createdAt = m.optString("created_at", ""),
+            deliveryState = if (isSeenFlag) DeliveryState.SEEN else DeliveryState.DELIVERED,
+            clientNonce = m.optString("client_nonce", "")
         )
     }
 }

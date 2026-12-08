@@ -1,6 +1,8 @@
-﻿package com.synlo.app
+package com.synlo.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -8,25 +10,56 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
@@ -36,24 +69,38 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,66 +111,260 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val BgObsidian = Color(0xFF07090E)
-private val BgSurface = Color(0xFF111625)
-private val BgElevated = Color(0xFF1A2236)
-private val BorderSoft = Color(0xFF2B3652)
-private val IndigoPrimary = Color(0xFF4F46E5)
-private val IndigoBright = Color(0xFF6366F1)
-private val CyanAccent = Color(0xFF38BDF8)
-private val TextMain = Color(0xFFF8FAFC)
-private val TextSub = Color(0xFFCBD5E1)
-private val TextMuted = Color(0xFF94A3B8)
+private val BgVoid = Color(0xFF05070D)
+private val BgGlass = Color(0xCC101626)
+private val BgCard = Color(0xE6141C30)
+private val BgElevated = Color(0xFF1B253E)
+private val BorderGlass = Color(0x476378A8)
+private val BorderGlow = Color(0x8838BDF8)
+private val IndigoCore = Color(0xFF4F46E5)
+private val VioletGlow = Color(0xFF7C3AED)
+private val CyanNeon = Color(0xFF38BDF8)
+private val EmeraldLive = Color(0xFF22C55E)
+private val PurpleSeen = Color(0xFFC084FC)
+private val TickGray = Color(0xFFCBD5E1)
+private val DangerRed = Color(0xFFDC2626)
+private val DangerSoft = Color(0xFFF87171)
+private val TextPrimary = Color(0xFFF8FAFC)
+private val TextSecondary = Color(0xFFCBD5E1)
+private val TextMuted = Color(0xFF8A99B8)
+
+private val BrandGradient = Brush.linearGradient(
+    colors = listOf(IndigoCore, VioletGlow, CyanNeon)
+)
+
+private val LightCatcherBorder = Brush.linearGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.22f),
+        CyanNeon.copy(alpha = 0.18f),
+        Color.White.copy(alpha = 0.05f)
+    )
+)
+
+private val AvatarPalettes = listOf(
+    listOf(Color(0xFF4F46E5), Color(0xFF38BDF8)),
+    listOf(Color(0xFF7C3AED), Color(0xFFEC4899)),
+    listOf(Color(0xFF0284C7), Color(0xFF2DD4BF)),
+    listOf(Color(0xFF6366F1), Color(0xFFA855F7)),
+    listOf(Color(0xFF0EA5E9), Color(0xFF818CF8))
+)
+
+private fun avatarBrushFor(seed: String): Brush {
+    val idx = abs(seed.hashCode()) % AvatarPalettes.size
+    return Brush.linearGradient(AvatarPalettes[idx])
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+private fun currentClockHHmm(): String {
+    return try {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+    } catch (_: Exception) {
+        ""
+    }
+}
+
+private fun Modifier.bouncyClick(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "pressScale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled
+        ) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }
+}
 
 @Composable
 private fun synloFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = TextMain,
-    unfocusedTextColor = TextMain,
-    focusedLabelColor = CyanAccent,
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary,
+    focusedLabelColor = CyanNeon,
     unfocusedLabelColor = TextMuted,
     focusedPlaceholderColor = TextMuted,
     unfocusedPlaceholderColor = TextMuted,
-    focusedBorderColor = IndigoBright,
-    unfocusedBorderColor = BorderSoft,
-    cursorColor = CyanAccent,
-    focusedContainerColor = BgElevated,
-    unfocusedContainerColor = BgElevated
+    focusedBorderColor = CyanNeon,
+    unfocusedBorderColor = BorderGlass,
+    cursorColor = CyanNeon,
+    focusedContainerColor = BgElevated.copy(alpha = 0.85f),
+    unfocusedContainerColor = BgElevated.copy(alpha = 0.65f)
 )
 
 @Composable
-private fun ActionButton(
+private fun NebulaBackground() {
+    val infinite = rememberInfiniteTransition(label = "nebula")
+    val drift by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(9000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "nebulaDrift"
+    )
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        drawRect(color = BgVoid)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(IndigoCore.copy(alpha = 0.24f), Color.Transparent),
+                center = Offset(size.width * (0.18f + drift * 0.12f), size.height * 0.12f),
+                radius = size.width * 0.85f
+            ),
+            radius = size.width * 0.85f,
+            center = Offset(size.width * (0.18f + drift * 0.12f), size.height * 0.12f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(CyanNeon.copy(alpha = 0.14f), Color.Transparent),
+                center = Offset(size.width * (0.86f - drift * 0.14f), size.height * 0.78f),
+                radius = size.width * 0.9f
+            ),
+            radius = size.width * 0.9f,
+            center = Offset(size.width * (0.86f - drift * 0.14f), size.height * 0.78f)
+        )
+    }
+}
+
+@Composable
+private fun GradientActionButton(
     text: String,
     loading: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false
 ) {
-    Button(
-        onClick = { if (!loading) onClick() },
-        enabled = !loading,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.height(50.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = IndigoPrimary,
-            contentColor = Color.White,
-            disabledContainerColor = IndigoPrimary.copy(alpha = 0.78f),
-            disabledContentColor = Color.White
-        )
-    ) {
-        if (loading) {
-            CircularProgressIndicator(
-                color = Color.White,
-                strokeWidth = 2.2.dp,
-                modifier = Modifier.size(20.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !loading && enabled) 0.965f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "ctaScale"
+    )
+    val bgBrush = when {
+        danger -> Brush.linearGradient(listOf(DangerRed, Color(0xFFB91C1C)))
+        !enabled -> Brush.linearGradient(listOf(BgElevated, BgElevated))
+        else -> Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1), Color(0xFF0EA5E9)))
+    }
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgBrush)
+            .border(
+                width = 1.dp,
+                brush = if (enabled) LightCatcherBorder else SolidColor(BorderGlass),
+                shape = RoundedCornerShape(16.dp)
             )
-            Spacer(Modifier.width(10.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled && !loading
+            ) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 18.dp)
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.2.dp,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+            }
+            Text(
+                text = text,
+                color = if (enabled) Color.White else TextMuted,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                maxLines = 1,
+                softWrap = false
+            )
         }
-        Text(
-            text = text,
-            color = Color.White,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false
-        )
+    }
+}
+
+@Composable
+private fun MessageTicksIcon(state: DeliveryState) {
+    val tickColor by animateColorAsState(
+        targetValue = if (state == DeliveryState.SEEN) PurpleSeen else TickGray.copy(alpha = 0.78f),
+        animationSpec = tween(220),
+        label = "tickColor"
+    )
+    val strokeW = 1.65.dp
+    if (state == DeliveryState.SENT) {
+        // Single gray tick: sent from this device
+        Canvas(modifier = Modifier.size(width = 13.dp, height = 10.dp)) {
+            val w = size.width
+            val h = size.height
+            val p = Path().apply {
+                moveTo(w * 0.16f, h * 0.56f)
+                lineTo(w * 0.42f, h * 0.84f)
+                lineTo(w * 0.88f, h * 0.22f)
+            }
+            drawPath(
+                path = p,
+                color = tickColor,
+                style = Stroke(width = strokeW.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+    } else {
+        // Double tick: gray for DELIVERED (received), purple for SEEN
+        Canvas(modifier = Modifier.size(width = 17.dp, height = 10.dp)) {
+            val w = size.width
+            val h = size.height
+            val first = Path().apply {
+                moveTo(w * 0.06f, h * 0.56f)
+                lineTo(w * 0.27f, h * 0.84f)
+                lineTo(w * 0.62f, h * 0.22f)
+            }
+            val second = Path().apply {
+                moveTo(w * 0.36f, h * 0.56f)
+                lineTo(w * 0.57f, h * 0.84f)
+                lineTo(w * 0.94f, h * 0.22f)
+            }
+            val style = Stroke(width = strokeW.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            drawPath(first, color = tickColor, style = style)
+            drawPath(second, color = tickColor, style = style)
+        }
     }
 }
 
@@ -132,14 +373,15 @@ fun SynloMobileApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { }
 
     var booting by remember { mutableStateOf(true) }
-    var bootText by remember { mutableStateOf("Getting things ready...") }
-    var bootProgress by remember { mutableFloatStateOf(0.3f) }
+    var bootText by remember { mutableStateOf("Initializing encrypted channel...") }
+    var bootProgress by remember { mutableFloatStateOf(0.28f) }
 
     var token by remember { mutableStateOf(prefs.getString("token", "").orEmpty()) }
     val anonId = remember {
@@ -151,6 +393,8 @@ fun SynloMobileApp() {
     var user by remember { mutableStateOf<UserProfile?>(null) }
     var friends by remember { mutableStateOf<List<FriendItem>>(emptyList()) }
     var unseen by remember { mutableStateOf<List<UnseenItem>>(emptyList()) }
+    val preloadedChats = remember { mutableStateMapOf<String, List<ChatMessage>>() }
+
     var activeChat by remember { mutableStateOf<ActiveChatTarget?>(null) }
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var onlineCount by remember { mutableIntStateOf(1) }
@@ -160,38 +404,149 @@ fun SynloMobileApp() {
     var addingFriend by remember { mutableStateOf(false) }
     var openingAnonInbox by remember { mutableStateOf(false) }
     var unseenBusy by remember { mutableStateOf(false) }
+    var deletingAccount by remember { mutableStateOf(false) }
+
+    LaunchedEffect(statusMessage) {
+        if (statusMessage != null) {
+            delay(3600)
+            statusMessage = null
+        }
+    }
+
+    fun applyPreloadedDashboard(dash: PreloadedDashboard) {
+        user = dash.user
+        friends = dash.friends
+        unseen = dash.unseen
+        dash.roomMessages.forEach { (code, msgs) ->
+            if (msgs.isNotEmpty() || !preloadedChats.containsKey(code)) {
+                preloadedChats[code] = msgs
+            }
+        }
+    }
+
+    fun sendReadReceipt(ws: WebSocket?, myUserId: String) {
+        if (ws == null || myUserId.isBlank()) return
+        try {
+            val readPayload = JSONObject()
+                .put("type", "read")
+                .put("reader_id", myUserId)
+            ws.send(readPayload.toString())
+        } catch (_: Exception) {
+        }
+    }
 
     fun openChatRoom(target: ActiveChatTarget) {
         wsRef?.close(1000, "switch")
         wsRef = null
         activeChat = target
-        messages = emptyList()
+        onlineCount = 1
+
+        // Instant zero-latency render from preloaded cache
+        val cached = preloadedChats[target.code].orEmpty()
+        messages = cached
+
+        val myCurrentId = if (target.isAnon) anonId else user?.id.orEmpty()
+
         scope.launch {
             try {
-                messages = SynloApi.fetchMessages(target.code)
+                val fresh = SynloApi.fetchMessages(target.code)
+                if (activeChat?.code == target.code) {
+                    val optimisticPending = messages.filter {
+                        it.senderId == myCurrentId && it.deliveryState == DeliveryState.SENT
+                    }
+                    val merged = fresh.map { serverMsg ->
+                        val existing = messages.find { it.id == serverMsg.id }
+                        if (existing?.deliveryState == DeliveryState.SEEN) {
+                            serverMsg.copy(deliveryState = DeliveryState.SEEN)
+                        } else {
+                            serverMsg
+                        }
+                    } + optimisticPending
+                    messages = merged
+                    preloadedChats[target.code] = merged
+                }
             } catch (_: Exception) {
             }
+
             val query = if (target.isAnon) {
                 "anon_id=${URLEncoder.encode(anonId, "UTF-8")}&anon_name=${URLEncoder.encode(user?.displayName ?: "Guest", "UTF-8")}"
             } else {
                 "token=${URLEncoder.encode(token, "UTF-8")}"
             }
-            wsRef = SynloApi.connectRoomWs(
+
+            var socketHolder: WebSocket? = null
+            val ws = SynloApi.connectRoomWs(
                 roomCode = target.code,
                 query = query,
-                onOpen = { },
-                onMessage = { msg ->
+                onOpen = {
+                    sendReadReceipt(socketHolder, myCurrentId)
+                },
+                onMessage = { incoming ->
                     if (activeChat?.code == target.code) {
-                        messages = messages + msg
+                        val isMine = incoming.senderId == myCurrentId
+                        val resolvedState = when {
+                            incoming.deliveryState == DeliveryState.SEEN -> DeliveryState.SEEN
+                            isMine && onlineCount > 1 -> DeliveryState.SEEN
+                            else -> DeliveryState.DELIVERED
+                        }
+                        val confirmedMsg = incoming.copy(deliveryState = resolvedState)
+
+                        val updatedList = if (isMine) {
+                            val matchIdx = messages.indexOfFirst {
+                                it.senderId == myCurrentId &&
+                                    it.deliveryState == DeliveryState.SENT &&
+                                    ((incoming.clientNonce.isNotEmpty() && it.clientNonce == incoming.clientNonce) ||
+                                        (it.content == incoming.content && it.imageData == incoming.imageData))
+                            }
+                            if (matchIdx >= 0) {
+                                messages.toMutableList().apply { set(matchIdx, confirmedMsg) }
+                            } else if (messages.none { it.id == confirmedMsg.id }) {
+                                messages + confirmedMsg
+                            } else {
+                                messages
+                            }
+                        } else {
+                            sendReadReceipt(socketHolder, myCurrentId)
+                            if (messages.none { it.id == confirmedMsg.id }) messages + confirmedMsg else messages
+                        }
+                        messages = updatedList
+                        preloadedChats[target.code] = updatedList
                     }
                 },
                 onPresence = { count ->
                     if (activeChat?.code == target.code) {
                         onlineCount = count
+                        if (count > 1) {
+                            sendReadReceipt(socketHolder, myCurrentId)
+                            val markedSeen = messages.map { m ->
+                                if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
+                                    m.copy(deliveryState = DeliveryState.SEEN)
+                                } else {
+                                    m
+                                }
+                            }
+                            messages = markedSeen
+                            preloadedChats[target.code] = markedSeen
+                        }
+                    }
+                },
+                onSeenReceipt = { readerId ->
+                    if (activeChat?.code == target.code && readerId != myCurrentId) {
+                        val markedSeen = messages.map { m ->
+                            if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
+                                m.copy(deliveryState = DeliveryState.SEEN)
+                            } else {
+                                m
+                            }
+                        }
+                        messages = markedSeen
+                        preloadedChats[target.code] = markedSeen
                     }
                 },
                 onClosed = { }
             )
+            socketHolder = ws
+            wsRef = ws
         }
     }
 
@@ -208,224 +563,358 @@ fun SynloMobileApp() {
         }.toTypedArray()
         permissionLauncher.launch(neededPermissions)
 
-        bootText = "Getting things ready..."
-        bootProgress = 0.3f
+        bootText = "Waking up Synlo core..."
+        bootProgress = 0.30f
         for (attempt in 1..25) {
             try {
                 SynloApi.checkHealth()
-                bootText = "Setting up chats..."
-                bootProgress = 0.8f
-                delay(120)
-                bootText = "Welcome to Synlo"
-                bootProgress = 1.0f
-                delay(120)
+                bootText = "Preloading chats & rooms..."
+                bootProgress = 0.72f
                 break
             } catch (_: Exception) {
-                bootProgress = (0.3f + attempt * 0.02f).coerceAtMost(0.7f)
-                bootText = if (attempt > 2) "Almost ready..." else "Getting things ready..."
+                bootProgress = (0.30f + attempt * 0.02f).coerceAtMost(0.65f)
+                bootText = if (attempt > 2) "Connecting to cloud..." else "Waking up Synlo core..."
                 delay(800)
             }
         }
         if (token.isNotBlank()) {
             try {
-                val (u, f, un) = SynloApi.fetchAccountInbox(token)
-                user = u
-                friends = f
-                unseen = un
+                bootText = "Preloading chats & rooms..."
+                bootProgress = 0.85f
+                val dash = SynloApi.preloadDashboardData(token)
+                applyPreloadedDashboard(dash)
+                bootProgress = 1.0f
+                delay(90)
             } catch (_: Exception) {
                 token = ""
                 prefs.edit().remove("token").apply()
             }
+        } else {
+            bootProgress = 1.0f
         }
         booting = false
     }
 
+    // Background sync keeps inbox and room caches warm
     LaunchedEffect(user, token) {
         while (user != null && token.isNotBlank()) {
-            delay(4500)
+            delay(5500)
             try {
-                val (_, f, un) = SynloApi.fetchAccountInbox(token)
-                friends = f
-                unseen = un
+                val dash = SynloApi.preloadDashboardData(token)
+                friends = dash.friends
+                unseen = dash.unseen
+                dash.roomMessages.forEach { (code, msgs) ->
+                    if (activeChat?.code != code) {
+                        preloadedChats[code] = msgs
+                    }
+                }
             } catch (_: Exception) {
             }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgObsidian)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        if (booting) {
-            BootScreen(bootText = bootText, progress = bootProgress)
-        } else if (activeChat != null) {
-            ChatScreen(
-                target = activeChat!!,
-                myId = if (activeChat!!.isAnon) anonId else user?.id.orEmpty(),
-                messages = messages,
-                onlineCount = onlineCount,
-                unseenBusy = unseenBusy,
-                onBack = {
-                    wsRef?.close(1000, "back")
-                    wsRef = null
-                    activeChat = null
+    val screenStage = when {
+        booting -> "boot"
+        activeChat != null -> "chat"
+        user != null -> "inbox"
+        else -> "auth"
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        NebulaBackground()
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            AnimatedContent(
+                targetState = screenStage,
+                transitionSpec = {
+                    if (targetState == "chat" || initialState == "chat") {
+                        (slideInHorizontally(tween(240)) { if (targetState == "chat") it / 3 else -it / 3 } + fadeIn(tween(200)))
+                            .togetherWith(slideOutHorizontally(tween(200)) { if (targetState == "chat") -it / 4 else it / 4 } + fadeOut(tween(170)))
+                    } else {
+                        fadeIn(tween(240)).togetherWith(fadeOut(tween(180)))
+                    }
                 },
-                onSend = { text, imageData ->
-                    val payload = JSONObject()
-                        .put("type", "message")
-                        .put("content", text)
-                        .put("image_data", imageData)
-                    wsRef?.send(payload.toString())
-                },
-                onUnseenAction = { action ->
-                    val target = activeChat ?: return@ChatScreen
-                    val senderId = target.senderId ?: return@ChatScreen
-                    if (unseenBusy) return@ChatScreen
-                    unseenBusy = true
-                    scope.launch {
-                        try {
-                            val (f, un) = SynloApi.unseenAction(token, senderId, action)
-                            friends = f
-                            unseen = un
-                            if (action == "save") {
-                                activeChat = target.copy(isUnseen = false)
-                                statusMessage = "Saved as friend"
-                            } else {
-                                wsRef?.close(1000, action)
+                label = "screenTransition"
+            ) { stage ->
+                when (stage) {
+                    "boot" -> BootScreen(bootText = bootText, progress = bootProgress)
+                    "chat" -> {
+                        val currentTarget = activeChat
+                        if (currentTarget != null) {
+                            val myId = if (currentTarget.isAnon) anonId else user?.id.orEmpty()
+                            val myName = user?.displayName ?: "Guest"
+                            BackHandler {
+                                wsRef?.close(1000, "back")
                                 wsRef = null
                                 activeChat = null
-                                statusMessage = if (action == "block") "Blocked" else "Ignored"
                             }
-                        } catch (_: Exception) {
-                            statusMessage = "Try again"
-                        } finally {
-                            unseenBusy = false
-                        }
-                    }
-                }
-            )
-        } else if (user != null) {
-            InboxScreen(
-                user = user!!,
-                friends = friends,
-                unseen = unseen,
-                statusMessage = statusMessage,
-                addingFriend = addingFriend,
-                openingAnon = openingAnonInbox,
-                onClearStatus = { statusMessage = null },
-                onAddFriend = { friendHandle ->
-                    if (addingFriend) return@InboxScreen
-                    addingFriend = true
-                    scope.launch {
-                        try {
-                            val (f, un) = SynloApi.addFriend(token, friendHandle)
-                            friends = f
-                            unseen = un
-                            statusMessage = "Friend saved"
-                        } catch (e: Exception) {
-                            statusMessage = e.message ?: "Not found"
-                        } finally {
-                            addingFriend = false
-                        }
-                    }
-                },
-                onOpenFriend = { f ->
-                    openChatRoom(
-                        ActiveChatTarget(
-                            code = f.dmRoomCode,
-                            title = f.displayName,
-                            badge = "@${f.username}",
-                            isAnon = false,
-                            isUnseen = false,
-                            senderId = f.friendId
-                        )
-                    )
-                },
-                onOpenUnseen = { u ->
-                    openChatRoom(
-                        ActiveChatTarget(
-                            code = u.dmRoomCode,
-                            title = u.displayName,
-                            badge = "@${u.username}",
-                            isAnon = false,
-                            isUnseen = true,
-                            senderId = u.senderId
-                        )
-                    )
-                },
-                onOpenAnon = { code ->
-                    if (openingAnonInbox) return@InboxScreen
-                    openingAnonInbox = true
-                    scope.launch {
-                        try {
-                            val (roomCode, _) = SynloApi.openAnonRoom(code)
-                            openChatRoom(
-                                ActiveChatTarget(
-                                    code = roomCode,
-                                    title = "Anonymous",
-                                    badge = roomCode,
-                                    isAnon = true
-                                )
+                            ChatScreen(
+                                target = currentTarget,
+                                myId = myId,
+                                messages = messages,
+                                onlineCount = onlineCount,
+                                unseenBusy = unseenBusy,
+                                onToast = { statusMessage = it },
+                                onBack = {
+                                    wsRef?.close(1000, "back")
+                                    wsRef = null
+                                    activeChat = null
+                                },
+                                onSend = { text, imageData ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val nonce = UUID.randomUUID().toString()
+                                    // 1. Append immediately with single tick (SENT) just like WhatsApp
+                                    val optimisticMsg = ChatMessage(
+                                        id = "local_$nonce",
+                                        roomCode = currentTarget.code,
+                                        senderId = myId,
+                                        senderName = myName,
+                                        content = text,
+                                        imageData = imageData,
+                                        createdAt = currentClockHHmm(),
+                                        deliveryState = DeliveryState.SENT,
+                                        clientNonce = nonce
+                                    )
+                                    val updated = messages + optimisticMsg
+                                    messages = updated
+                                    preloadedChats[currentTarget.code] = updated
+
+                                    // 2. Transmit over WebSocket; server echo upgrades it to double tick / purple seen
+                                    val payload = JSONObject()
+                                        .put("type", "message")
+                                        .put("content", text)
+                                        .put("image_data", imageData)
+                                        .put("client_nonce", nonce)
+                                    wsRef?.send(payload.toString())
+                                },
+                                onUnseenAction = { action ->
+                                    val target = activeChat ?: return@ChatScreen
+                                    val senderId = target.senderId ?: return@ChatScreen
+                                    if (unseenBusy) return@ChatScreen
+                                    unseenBusy = true
+                                    scope.launch {
+                                        try {
+                                            val (f, un) = SynloApi.unseenAction(token, senderId, action)
+                                            friends = f
+                                            unseen = un
+                                            if (action == "save") {
+                                                activeChat = target.copy(isUnseen = false)
+                                                statusMessage = "Saved to Friends"
+                                            } else {
+                                                wsRef?.close(1000, action)
+                                                wsRef = null
+                                                activeChat = null
+                                                statusMessage = if (action == "block") "User blocked" else "Request ignored"
+                                            }
+                                        } catch (_: Exception) {
+                                            statusMessage = "Action failed — try again"
+                                        } finally {
+                                            unseenBusy = false
+                                        }
+                                    }
+                                }
                             )
-                        } catch (_: Exception) {
-                            statusMessage = "Could not open chat"
-                        } finally {
-                            openingAnonInbox = false
                         }
                     }
-                },
-                onLogout = {
-                    wsRef?.close(1000, "logout")
-                    wsRef = null
-                    token = ""
-                    user = null
-                    friends = emptyList()
-                    unseen = emptyList()
-                    prefs.edit().remove("token").apply()
-                }
-            )
-        } else {
-            AuthEntryScreen(
-                statusMessage = statusMessage,
-                onClearStatus = { statusMessage = null },
-                onAuthSuccess = { newToken, newUser ->
-                    token = newToken
-                    prefs.edit().putString("token", newToken).apply()
-                    user = newUser
-                    scope.launch {
-                        try {
-                            val (_, f, un) = SynloApi.fetchAccountInbox(newToken)
-                            friends = f
-                            unseen = un
-                        } catch (_: Exception) {
-                        }
-                    }
-                },
-                onError = { statusMessage = it },
-                onOpenAnon = { code, setBusy ->
-                    setBusy(true)
-                    scope.launch {
-                        try {
-                            val (roomCode, _) = SynloApi.openAnonRoom(code)
-                            openChatRoom(
-                                ActiveChatTarget(
-                                    code = roomCode,
-                                    title = "Anonymous",
-                                    badge = roomCode,
-                                    isAnon = true
-                                )
+                    "inbox" -> {
+                        val currentUser = user
+                        if (currentUser != null) {
+                            InboxScreen(
+                                user = currentUser,
+                                friends = friends,
+                                unseen = unseen,
+                                preloadedChats = preloadedChats,
+                                addingFriend = addingFriend,
+                                openingAnon = openingAnonInbox,
+                                deletingAccount = deletingAccount,
+                                onToast = { statusMessage = it },
+                                onAddFriend = { friendHandle, onSuccessClose ->
+                                    if (addingFriend) return@InboxScreen
+                                    addingFriend = true
+                                    scope.launch {
+                                        try {
+                                            val (f, un) = SynloApi.addFriend(token, friendHandle)
+                                            friends = f
+                                            unseen = un
+                                            f.find { it.username.equals(friendHandle, ignoreCase = true) }?.let { added ->
+                                                preloadedChats[added.dmRoomCode] = try {
+                                                    SynloApi.fetchMessages(added.dmRoomCode)
+                                                } catch (_: Exception) {
+                                                    emptyList()
+                                                }
+                                            }
+                                            onSuccessClose()
+                                            statusMessage = "Added @$friendHandle"
+                                        } catch (e: Exception) {
+                                            statusMessage = e.message ?: "User not found"
+                                        } finally {
+                                            addingFriend = false
+                                        }
+                                    }
+                                },
+                                onOpenFriend = { f ->
+                                    openChatRoom(
+                                        ActiveChatTarget(
+                                            code = f.dmRoomCode,
+                                            title = f.displayName,
+                                            badge = "@${f.username}",
+                                            isAnon = false,
+                                            isUnseen = false,
+                                            senderId = f.friendId
+                                        )
+                                    )
+                                },
+                                onOpenUnseen = { u ->
+                                    openChatRoom(
+                                        ActiveChatTarget(
+                                            code = u.dmRoomCode,
+                                            title = u.displayName,
+                                            badge = "@${u.username}",
+                                            isAnon = false,
+                                            isUnseen = true,
+                                            senderId = u.senderId
+                                        )
+                                    )
+                                },
+                                onOpenAnon = { code, onSuccessClose ->
+                                    if (openingAnonInbox) return@InboxScreen
+                                    openingAnonInbox = true
+                                    scope.launch {
+                                        try {
+                                            val (roomCode, initialMsgs) = SynloApi.openAnonRoom(code)
+                                            preloadedChats[roomCode] = initialMsgs
+                                            onSuccessClose()
+                                            openChatRoom(
+                                                ActiveChatTarget(
+                                                    code = roomCode,
+                                                    title = "Anonymous Room",
+                                                    badge = roomCode,
+                                                    isAnon = true
+                                                )
+                                            )
+                                        } catch (_: Exception) {
+                                            statusMessage = "Could not open room"
+                                        } finally {
+                                            openingAnonInbox = false
+                                        }
+                                    }
+                                },
+                                onDeleteAccount = { onSuccessClose ->
+                                    if (deletingAccount || token.isBlank()) return@InboxScreen
+                                    deletingAccount = true
+                                    scope.launch {
+                                        try {
+                                            SynloApi.deleteAccount(token)
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            wsRef?.close(1000, "account_deleted")
+                                            wsRef = null
+                                            activeChat = null
+                                            token = ""
+                                            user = null
+                                            friends = emptyList()
+                                            unseen = emptyList()
+                                            preloadedChats.clear()
+                                            prefs.edit().remove("token").apply()
+                                            onSuccessClose()
+                                            statusMessage = "Account permanently deleted"
+                                        } catch (e: Exception) {
+                                            statusMessage = e.message ?: "Could not delete account"
+                                        } finally {
+                                            deletingAccount = false
+                                        }
+                                    }
+                                },
+                                onLogout = {
+                                    wsRef?.close(1000, "logout")
+                                    wsRef = null
+                                    token = ""
+                                    user = null
+                                    friends = emptyList()
+                                    unseen = emptyList()
+                                    preloadedChats.clear()
+                                    prefs.edit().remove("token").apply()
+                                    statusMessage = "Signed out"
+                                }
                             )
-                        } catch (_: Exception) {
-                            statusMessage = "Could not open chat"
-                        } finally {
-                            setBusy(false)
+                        }
+                    }
+                    else -> AuthEntryScreen(
+                        onPreloadedLoginSuccess = { newToken, dash ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            token = newToken
+                            prefs.edit().putString("token", newToken).apply()
+                            applyPreloadedDashboard(dash)
+                        },
+                        onNotify = { statusMessage = it },
+                        onOpenAnon = { code, setBusy ->
+                            setBusy(true)
+                            scope.launch {
+                                try {
+                                    val (roomCode, initialMsgs) = SynloApi.openAnonRoom(code)
+                                    preloadedChats[roomCode] = initialMsgs
+                                    openChatRoom(
+                                        ActiveChatTarget(
+                                            code = roomCode,
+                                            title = "Anonymous Room",
+                                            badge = roomCode,
+                                            isAnon = true
+                                        )
+                                    )
+                                } catch (_: Exception) {
+                                    statusMessage = "Could not open room"
+                                } finally {
+                                    setBusy(false)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = statusMessage != null,
+                enter = slideInVertically(tween(240)) { -it } + fadeIn(tween(200)),
+                exit = slideOutVertically(tween(200)) { -it } + fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                if (statusMessage != null) {
+                    Surface(
+                        color = Color(0xF0151F36),
+                        shape = RoundedCornerShape(99.dp),
+                        modifier = Modifier
+                            .border(1.dp, BorderGlow, RoundedCornerShape(99.dp))
+                            .bouncyClick { statusMessage = null }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(CyanNeon)
+                            )
+                            Text(
+                                text = statusMessage.orEmpty(),
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
-            )
+            }
         }
     }
 }
@@ -435,8 +924,9 @@ private fun BrandHexBadge(sizeDp: Int = 38) {
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
-            .clip(RoundedCornerShape((sizeDp * 0.32f).dp))
-            .background(Brush.linearGradient(listOf(IndigoPrimary, IndigoBright, CyanAccent))),
+            .clip(RoundedCornerShape((sizeDp * 0.34f).dp))
+            .background(BrandGradient)
+            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape((sizeDp * 0.34f).dp)),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.size((sizeDp * 0.56f).dp)) {
@@ -458,31 +948,88 @@ private fun BrandHexBadge(sizeDp: Int = 38) {
 }
 
 @Composable
-private fun BackArrowIcon(tint: Color = TextMain) {
+private fun SettingsGearIcon(tint: Color = TextSecondary) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val innerR = size.minDimension * 0.17f
+        val outerR = size.minDimension * 0.31f
+        val toothStart = size.minDimension * 0.33f
+        val toothEnd = size.minDimension * 0.44f
+        drawCircle(color = tint, radius = outerR, center = Offset(cx, cy), style = Stroke(width = 1.9.dp.toPx()))
+        drawCircle(color = tint, radius = innerR, center = Offset(cx, cy), style = Stroke(width = 1.6.dp.toPx()))
+        for (i in 0 until 8) {
+            val angle = Math.toRadians((i * 45).toDouble())
+            val cosA = cos(angle).toFloat()
+            val sinA = sin(angle).toFloat()
+            drawLine(
+                color = tint,
+                start = Offset(cx + cosA * toothStart, cy + sinA * toothStart),
+                end = Offset(cx + cosA * toothEnd, cy + sinA * toothEnd),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlusIcon(tint: Color = Color.White) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val r = size.minDimension * 0.34f
+        drawLine(tint, Offset(cx - r, cy), Offset(cx + r, cy), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+        drawLine(tint, Offset(cx, cy - r), Offset(cx, cy + r), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun GhostMaskIcon(tint: Color = CyanNeon) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val w = size.width
+        val h = size.height
+        val dome = Path().apply {
+            moveTo(w * 0.22f, h * 0.84f)
+            lineTo(w * 0.22f, h * 0.45f)
+            quadraticBezierTo(w * 0.22f, h * 0.14f, w * 0.5f, h * 0.14f)
+            quadraticBezierTo(w * 0.78f, h * 0.14f, w * 0.78f, h * 0.45f)
+            lineTo(w * 0.78f, h * 0.84f)
+            lineTo(w * 0.64f, h * 0.72f)
+            lineTo(w * 0.5f, h * 0.84f)
+            lineTo(w * 0.36f, h * 0.72f)
+            close()
+        }
+        drawPath(dome, color = tint, style = Stroke(width = 1.7.dp.toPx(), join = StrokeJoin.Round))
+        drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.4f, h * 0.46f))
+        drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.6f, h * 0.46f))
+    }
+}
+
+@Composable
+private fun SearchIcon(tint: Color = TextMuted) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val r = size.minDimension * 0.31f
+        val c = Offset(size.width * 0.44f, size.height * 0.44f)
+        drawCircle(tint, radius = r, center = c, style = Stroke(width = 1.8.dp.toPx()))
+        drawLine(
+            color = tint,
+            start = Offset(c.x + r * 0.72f, c.y + r * 0.72f),
+            end = Offset(size.width * 0.86f, size.height * 0.86f),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun BackArrowIcon(tint: Color = TextPrimary) {
     Canvas(modifier = Modifier.size(18.dp)) {
         val w = size.width
         val h = size.height
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.82f, h * 0.5f),
-            end = Offset(w * 0.2f, h * 0.5f),
-            strokeWidth = 2.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.45f, h * 0.24f),
-            end = Offset(w * 0.18f, h * 0.5f),
-            strokeWidth = 2.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.45f, h * 0.76f),
-            end = Offset(w * 0.18f, h * 0.5f),
-            strokeWidth = 2.dp.toPx(),
-            cap = StrokeCap.Round
-        )
+        drawLine(tint, Offset(w * 0.82f, h * 0.5f), Offset(w * 0.2f, h * 0.5f), 2.dp.toPx(), StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.45f, h * 0.24f), Offset(w * 0.18f, h * 0.5f), 2.dp.toPx(), StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.45f, h * 0.76f), Offset(w * 0.18f, h * 0.5f), 2.dp.toPx(), StrokeCap.Round)
     }
 }
 
@@ -503,7 +1050,7 @@ private fun SendArrowIcon(tint: Color = Color.White) {
 }
 
 @Composable
-private fun PhotoIcon(tint: Color = TextMain) {
+private fun PhotoIcon(tint: Color = TextPrimary) {
     Canvas(modifier = Modifier.size(18.dp)) {
         val w = size.width
         val h = size.height
@@ -545,7 +1092,7 @@ private fun BootScreen(bootText: String, progress: Float) {
     )
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 0.94f,
-        targetValue = 1.06f,
+        targetValue = 1.07f,
         animationSpec = infiniteRepeatable(
             animation = tween(1100, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -554,74 +1101,64 @@ private fun BootScreen(bootText: String, progress: Float) {
     )
     val animatedProgress by animateFloatAsState(
         targetValue = progress,
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
         label = "progress"
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF1A1F38), BgObsidian),
-                    radius = 900f
-                )
-            ),
-        contentAlignment = Alignment.Center
-    ) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Surface(
-            color = BgSurface.copy(alpha = 0.92f),
-            shape = RoundedCornerShape(28.dp),
+            color = BgGlass,
+            shape = RoundedCornerShape(30.dp),
             modifier = Modifier
                 .padding(horizontal = 28.dp)
                 .fillMaxWidth()
-                .border(1.dp, BorderSoft, RoundedCornerShape(28.dp))
+                .border(1.dp, LightCatcherBorder, RoundedCornerShape(30.dp))
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 26.dp, vertical = 32.dp),
+                modifier = Modifier.padding(horizontal = 26.dp, vertical = 34.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(modifier = Modifier.size(100.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.size(104.dp), contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(90.dp)
+                            .size(92.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
-                            .background(IndigoBright.copy(alpha = 0.22f))
+                            .background(IndigoCore.copy(alpha = 0.25f))
                     )
-                    Canvas(modifier = Modifier.size(94.dp).rotate(outerAngle)) {
+                    Canvas(modifier = Modifier.size(96.dp).rotate(outerAngle)) {
                         drawArc(
-                            brush = Brush.sweepGradient(listOf(IndigoBright, CyanAccent, Color.Transparent)),
+                            brush = Brush.sweepGradient(listOf(IndigoCore, CyanNeon, Color.Transparent)),
                             startAngle = 0f,
                             sweepAngle = 240f,
                             useCenter = false,
                             style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
-                    Canvas(modifier = Modifier.size(74.dp).rotate(innerAngle)) {
+                    Canvas(modifier = Modifier.size(76.dp).rotate(innerAngle)) {
                         drawArc(
-                            brush = Brush.sweepGradient(listOf(CyanAccent, IndigoPrimary, Color.Transparent)),
+                            brush = Brush.sweepGradient(listOf(CyanNeon, VioletGlow, Color.Transparent)),
                             startAngle = 90f,
                             sweepAngle = 210f,
                             useCenter = false,
-                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
-                    BrandHexBadge(sizeDp = 52)
+                    BrandHexBadge(sizeDp = 54)
                 }
 
-                Spacer(Modifier.height(16.dp))
-                Text("Synlo", color = TextMain, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(18.dp))
+                Text("SYNLO", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
                 Spacer(Modifier.height(6.dp))
-                Text(bootText, color = TextSub, fontSize = 14.sp)
-                Spacer(Modifier.height(20.dp))
+                Text(bootText, color = TextSecondary, fontSize = 13.sp)
+                Spacer(Modifier.height(22.dp))
                 LinearProgressIndicator(
                     progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)
                         .clip(RoundedCornerShape(99.dp)),
-                    color = IndigoBright,
+                    color = CyanNeon,
                     trackColor = Color.White.copy(alpha = 0.1f)
                 )
             }
@@ -630,11 +1167,44 @@ private fun BootScreen(bootText: String, progress: Float) {
 }
 
 @Composable
+private fun OtpSegmentedDisplay(code: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        for (i in 0 until 6) {
+            val ch = code.getOrNull(i)?.toString() ?: ""
+            val active = i == code.length
+            Surface(
+                color = BgElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .border(
+                        width = if (active) 1.5.dp else 1.dp,
+                        color = if (active) CyanNeon else if (ch.isNotEmpty()) IndigoCore else BorderGlass,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (ch.isNotEmpty()) ch else "•",
+                        color = if (ch.isNotEmpty()) TextPrimary else TextMuted,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AuthEntryScreen(
-    statusMessage: String?,
-    onClearStatus: () -> Unit,
-    onAuthSuccess: (String, UserProfile) -> Unit,
-    onError: (String) -> Unit,
+    onPreloadedLoginSuccess: (String, PreloadedDashboard) -> Unit,
+    onNotify: (String) -> Unit,
     onOpenAnon: (String, (Boolean) -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -647,78 +1217,82 @@ private fun AuthEntryScreen(
     var otpCode by remember { mutableStateOf("") }
     var anonCode by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
+    var submitStatusLabel by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            BrandHexBadge(sizeDp = 42)
+            BrandHexBadge(sizeDp = 50)
             Column {
-                Text("Synlo", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text("Friends & guests", color = TextMuted, fontSize = 13.sp)
-            }
-        }
-
-        Spacer(Modifier.height(20.dp))
-
-        if (statusMessage != null) {
-            Surface(
-                color = BgElevated,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, CyanAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                    .clickable { onClearStatus() }
-            ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(statusMessage, color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Spacer(Modifier.width(8.dp))
-                    Text("OK", color = CyanAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Synlo", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                    Surface(
+                        color = CyanNeon.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(99.dp),
+                        modifier = Modifier.border(1.dp, CyanNeon.copy(alpha = 0.4f), RoundedCornerShape(99.dp))
+                    ) {
+                        Text(
+                            text = "LIVE",
+                            color = CyanNeon,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
+                Text("Encrypted friend channels & ephemeral rooms", color = TextMuted, fontSize = 13.sp)
             }
-            Spacer(Modifier.height(12.dp))
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+        Spacer(Modifier.height(22.dp))
+
+        Surface(
+            color = BgGlass,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, LightCatcherBorder, RoundedCornerShape(16.dp))
         ) {
-            val tabs = listOf("Log In", "Sign Up", "Anonymous")
-            tabs.forEachIndexed { idx, label ->
-                val selected = tab == idx
-                Surface(
-                    color = if (selected) IndigoPrimary else BgSurface,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .border(
-                            1.dp,
-                            if (selected) IndigoBright else BorderSoft,
-                            RoundedCornerShape(12.dp)
-                        )
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { if (!submitting) tab = idx }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(5.dp)
+            ) {
+                val tabs = listOf("Log In", "Sign Up", "Guest Room")
+                tabs.forEachIndexed { idx, label ->
+                    val selected = tab == idx
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) IndigoCore else Color.Transparent,
+                        animationSpec = tween(220),
+                        label = "tabBg"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(pillBg)
+                            .bouncyClick(enabled = !submitting) { tab = idx },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
                             text = label,
-                            color = if (selected) Color.White else TextSub,
+                            color = if (selected) Color.White else TextSecondary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                 }
@@ -728,87 +1302,165 @@ private fun AuthEntryScreen(
         Spacer(Modifier.height(14.dp))
 
         Surface(
-            color = BgSurface,
-            shape = RoundedCornerShape(22.dp),
+            color = BgCard,
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, BorderSoft, RoundedCornerShape(22.dp))
+                .border(1.dp, LightCatcherBorder, RoundedCornerShape(26.dp))
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                when (tab) {
-                    2 -> {
-                        OutlinedTextField(
-                            value = anonCode,
-                            onValueChange = { anonCode = it.uppercase().take(9) },
-                            label = { Text("Room Code") },
-                            placeholder = { Text("Optional") },
-                            singleLine = true,
-                            enabled = !submitting,
-                            colors = synloFieldColors(),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        ActionButton(
-                            text = "Start Chat",
-                            loading = submitting,
-                            onClick = { onOpenAnon(anonCode) { submitting = it } },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    1 -> {
-                        if (challengeId != null) {
+            AnimatedContent(
+                targetState = Pair(tab, challengeId != null),
+                transitionSpec = { fadeIn(tween(200)).togetherWith(fadeOut(tween(150))) },
+                label = "authFormTransition"
+            ) { (currentTab, isOtpStep) ->
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    when (currentTab) {
+                        2 -> {
+                            Text("Instant Anonymous Room", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Enter an existing 6-character code or leave blank to generate a fresh room.",
+                                color = TextMuted,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
                             OutlinedTextField(
-                                value = otpCode,
-                                onValueChange = { otpCode = it.filter { ch -> ch.isDigit() }.take(6) },
-                                label = { Text("6-Digit Code") },
+                                value = anonCode,
+                                onValueChange = { anonCode = it.uppercase().take(9) },
+                                label = { Text("Room Code") },
+                                placeholder = { Text("Auto-generate if empty") },
                                 singleLine = true,
                                 enabled = !submitting,
                                 colors = synloFieldColors(),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            ActionButton(
-                                text = "Verify & Join",
+                            GradientActionButton(
+                                text = "Enter Room",
                                 loading = submitting,
-                                onClick = {
-                                    submitting = true
-                                    scope.launch {
-                                        try {
-                                            val (t, u) = SynloApi.verifyRegisterOtp(challengeId!!, otpCode)
-                                            challengeId = null
-                                            otpCode = ""
-                                            onAuthSuccess(t, u)
-                                        } catch (e: Exception) {
-                                            onError(e.message ?: "Invalid code")
-                                        } finally {
-                                            submitting = false
+                                onClick = { onOpenAnon(anonCode) { submitting = it } },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        1 -> {
+                            if (isOtpStep) {
+                                Text("Verify Your Email", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Enter the 6-digit verification code sent to your inbox.",
+                                    color = TextMuted,
+                                    fontSize = 12.sp
+                                )
+                                OtpSegmentedDisplay(code = otpCode)
+                                OutlinedTextField(
+                                    value = otpCode,
+                                    onValueChange = { otpCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                                    label = { Text("6-Digit Code") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    singleLine = true,
+                                    enabled = !submitting,
+                                    colors = synloFieldColors(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                GradientActionButton(
+                                    text = if (submitting && submitStatusLabel.isNotEmpty()) submitStatusLabel else "Verify & Launch",
+                                    loading = submitting,
+                                    enabled = otpCode.length == 6,
+                                    onClick = {
+                                        submitting = true
+                                        submitStatusLabel = "Verifying..."
+                                        scope.launch {
+                                            try {
+                                                val (t, u) = SynloApi.verifyRegisterOtp(challengeId!!, otpCode)
+                                                submitStatusLabel = "Preloading chats..."
+                                                val dash = try {
+                                                    SynloApi.preloadDashboardData(t)
+                                                } catch (_: Exception) {
+                                                    PreloadedDashboard(u, emptyList(), emptyList(), emptyMap())
+                                                }
+                                                challengeId = null
+                                                otpCode = ""
+                                                onPreloadedLoginSuccess(t, dash)
+                                            } catch (e: Exception) {
+                                                onNotify(e.message ?: "Invalid code")
+                                            } finally {
+                                                submitting = false
+                                                submitStatusLabel = ""
+                                            }
                                         }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            TextButton(onClick = { if (!submitting) { challengeId = null; otpCode = "" } }) {
-                                Text("Back", color = TextSub)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                TextButton(
+                                    onClick = { if (!submitting) { challengeId = null; otpCode = "" } },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Text("Change email or details", color = TextSecondary, fontSize = 13.sp)
+                                }
+                            } else {
+                                Text("Create Account", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                OutlinedTextField(
+                                    value = contact,
+                                    onValueChange = { contact = it },
+                                    label = { Text("Email Address") },
+                                    singleLine = true,
+                                    enabled = !submitting,
+                                    colors = synloFieldColors(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = displayName,
+                                    onValueChange = { displayName = it },
+                                    label = { Text("Display Name") },
+                                    placeholder = { Text("Optional") },
+                                    singleLine = true,
+                                    enabled = !submitting,
+                                    colors = synloFieldColors(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = { Text("Password") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    enabled = !submitting,
+                                    colors = synloFieldColors(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                GradientActionButton(
+                                    text = "Send Verification Code",
+                                    loading = submitting,
+                                    onClick = {
+                                        submitting = true
+                                        scope.launch {
+                                            try {
+                                                val res = SynloApi.startRegister(contact, displayName, password)
+                                                challengeId = res.challengeId
+                                                otpCode = ""
+                                                onNotify(res.code?.let { "Code: $it" } ?: "Code sent to ${res.contactMasked}")
+                                            } catch (e: Exception) {
+                                                onNotify(e.message ?: "Check details")
+                                            } finally {
+                                                submitting = false
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
-                        } else {
+                        }
+                        else -> {
+                            Text("Welcome Back", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                             OutlinedTextField(
-                                value = contact,
-                                onValueChange = { contact = it },
-                                label = { Text("Email or Mobile Number") },
-                                singleLine = true,
-                                enabled = !submitting,
-                                colors = synloFieldColors(),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = displayName,
-                                onValueChange = { displayName = it },
-                                label = { Text("Name") },
-                                placeholder = { Text("Optional") },
+                                value = identifier,
+                                onValueChange = { identifier = it },
+                                label = { Text("Username or Email") },
                                 singleLine = true,
                                 enabled = !submitting,
                                 colors = synloFieldColors(),
@@ -826,68 +1478,33 @@ private fun AuthEntryScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            ActionButton(
-                                text = "Continue",
+                            GradientActionButton(
+                                text = if (submitting && submitStatusLabel.isNotEmpty()) submitStatusLabel else "Sign In",
                                 loading = submitting,
                                 onClick = {
                                     submitting = true
+                                    submitStatusLabel = "Signing in..."
                                     scope.launch {
                                         try {
-                                            val res = SynloApi.startRegister(contact, displayName, password)
-                                            challengeId = res.challengeId
-                                            otpCode = ""
-                                            onError(res.code?.let { "Code: $it" } ?: "Code sent to ${res.contactMasked}")
+                                            val (t, u) = SynloApi.login(identifier, password)
+                                            submitStatusLabel = "Preloading chats..."
+                                            val dash = try {
+                                                SynloApi.preloadDashboardData(t)
+                                            } catch (_: Exception) {
+                                                PreloadedDashboard(u, emptyList(), emptyList(), emptyMap())
+                                            }
+                                            onPreloadedLoginSuccess(t, dash)
                                         } catch (e: Exception) {
-                                            onError(e.message ?: "Check details")
+                                            onNotify(e.message ?: "Could not sign in")
                                         } finally {
                                             submitting = false
+                                            submitStatusLabel = ""
                                         }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                    }
-                    else -> {
-                        OutlinedTextField(
-                            value = identifier,
-                            onValueChange = { identifier = it },
-                            label = { Text("Username, Email, or Mobile") },
-                            singleLine = true,
-                            enabled = !submitting,
-                            colors = synloFieldColors(),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Password") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            enabled = !submitting,
-                            colors = synloFieldColors(),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        ActionButton(
-                            text = "Log In",
-                            loading = submitting,
-                            onClick = {
-                                submitting = true
-                                scope.launch {
-                                    try {
-                                        val (t, u) = SynloApi.login(identifier, password)
-                                        onAuthSuccess(t, u)
-                                    } catch (e: Exception) {
-                                        onError(e.message ?: "Could not log in")
-                                    } finally {
-                                        submitting = false
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
                 }
             }
@@ -900,302 +1517,730 @@ private fun InboxScreen(
     user: UserProfile,
     friends: List<FriendItem>,
     unseen: List<UnseenItem>,
-    statusMessage: String?,
+    preloadedChats: Map<String, List<ChatMessage>>,
     addingFriend: Boolean,
     openingAnon: Boolean,
-    onClearStatus: () -> Unit,
-    onAddFriend: (String) -> Unit,
+    deletingAccount: Boolean,
+    onToast: (String) -> Unit,
+    onAddFriend: (String, () -> Unit) -> Unit,
     onOpenFriend: (FriendItem) -> Unit,
     onOpenUnseen: (UnseenItem) -> Unit,
-    onOpenAnon: (String) -> Unit,
+    onOpenAnon: (String, () -> Unit) -> Unit,
+    onDeleteAccount: (() -> Unit) -> Unit,
     onLogout: () -> Unit
 ) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var showAddFriendDialog by remember { mutableStateOf(false) }
+    var showAnonDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var friendInput by remember { mutableStateOf("") }
     var anonCodeInput by remember { mutableStateOf("") }
+    var deleteConfirmText by remember { mutableStateOf("") }
+    var deleteLocalError by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
+    val filteredFriends = remember(friends, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) friends
+        else friends.filter {
+            it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q)
+        }
+    }
+
+    if (showAddFriendDialog) {
+        Dialog(onDismissRequest = { if (!addingFriend) showAddFriendDialog = false }) {
             Surface(
-                color = BgSurface,
-                shape = RoundedCornerShape(18.dp),
+                color = BgCard,
+                shape = RoundedCornerShape(26.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, BorderSoft, RoundedCornerShape(18.dp))
+                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(26.dp))
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        BrandHexBadge(sizeDp = 40)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = user.displayName,
-                                color = TextMain,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "@${user.username}",
-                                color = CyanAccent,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    TextButton(onClick = onLogout) {
-                        Text("Log Out", color = TextSub, fontSize = 13.sp, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-
-        if (statusMessage != null) {
-            item {
-                Surface(
-                    color = BgElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, CyanAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .clickable { onClearStatus() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(statusMessage, color = TextMain, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Text("OK", color = CyanAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-
-        item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = friendInput,
-                    onValueChange = { friendInput = it },
-                    placeholder = { Text("Add @username") },
-                    singleLine = true,
-                    enabled = !addingFriend,
-                    colors = synloFieldColors(),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        if (friendInput.isNotBlank() && !addingFriend) {
-                            onAddFriend(friendInput.trim())
-                            friendInput = ""
-                        }
-                    },
-                    enabled = !addingFriend,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.height(54.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White)
-                ) {
-                    if (addingFriend) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                    } else {
-                        Text("Add", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-
-        item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = anonCodeInput,
-                    onValueChange = { anonCodeInput = it.uppercase().take(9) },
-                    placeholder = { Text("Room code") },
-                    singleLine = true,
-                    enabled = !openingAnon,
-                    colors = synloFieldColors(),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedButton(
-                    onClick = { if (!openingAnon) onOpenAnon(anonCodeInput) },
-                    enabled = !openingAnon,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.height(54.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain)
-                ) {
-                    if (openingAnon) {
-                        CircularProgressIndicator(color = CyanAccent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                    } else {
-                        Text("Anonymous", color = TextMain, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-
-        if (unseen.isNotEmpty()) {
-            item {
-                Text(
-                    text = "NEW MESSAGES (${unseen.size})",
-                    color = CyanAccent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-            items(unseen, key = { it.senderId }) { req ->
-                Surface(
-                    color = BgSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, CyanAccent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onOpenUnseen(req) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(
-                                text = req.displayName,
-                                color = TextMain,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = req.lastMessage,
-                                color = TextMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Surface(
-                            color = CyanAccent.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = "NEW",
-                                color = CyanAccent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        Text("Add a Friend", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        TextButton(enabled = !addingFriend, onClick = { showAddFriendDialog = false }) {
+                            Text("Close", color = TextSecondary)
                         }
                     }
-                }
-            }
-        }
-
-        item {
-            Text(
-                text = "FRIENDS (${friends.size})",
-                color = TextMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-
-        if (friends.isEmpty()) {
-            item {
-                Surface(
-                    color = BgSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, BorderSoft, RoundedCornerShape(16.dp))
-                ) {
                     Text(
-                        text = "No friends yet",
+                        text = "Enter your friend's exact Synlo username to start a direct encrypted thread.",
                         color = TextMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(16.dp)
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = friendInput,
+                        onValueChange = { friendInput = it },
+                        label = { Text("@username") },
+                        singleLine = true,
+                        enabled = !addingFriend,
+                        colors = synloFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    GradientActionButton(
+                        text = "Connect Friend",
+                        loading = addingFriend,
+                        enabled = friendInput.trim().isNotEmpty(),
+                        onClick = {
+                            val target = friendInput.trim().removePrefix("@")
+                            if (target.isNotEmpty()) {
+                                onAddFriend(target) {
+                                    friendInput = ""
+                                    showAddFriendDialog = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
-        } else {
-            items(friends, key = { it.friendId }) { f ->
+        }
+    }
+
+    if (showAnonDialog) {
+        Dialog(onDismissRequest = { if (!openingAnon) showAnonDialog = false }) {
+            Surface(
+                color = BgCard,
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(26.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Anonymous Room", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        TextButton(enabled = !openingAnon, onClick = { showAnonDialog = false }) {
+                            Text("Close", color = TextSecondary)
+                        }
+                    }
+                    Text(
+                        text = "Join a shared room with a code or leave empty to spin up a new ephemeral room.",
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = anonCodeInput,
+                        onValueChange = { anonCodeInput = it.uppercase().take(9) },
+                        label = { Text("Room Code (Optional)") },
+                        singleLine = true,
+                        enabled = !openingAnon,
+                        colors = synloFieldColors(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    GradientActionButton(
+                        text = "Launch Room",
+                        loading = openingAnon,
+                        onClick = {
+                            onOpenAnon(anonCodeInput) {
+                                anonCodeInput = ""
+                                showAnonDialog = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSettingsDialog) {
+        Dialog(
+            onDismissRequest = {
+                if (!deletingAccount) {
+                    showSettingsDialog = false
+                    deleteConfirmText = ""
+                    deleteLocalError = null
+                }
+            }
+        ) {
+            Surface(
+                color = BgCard,
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(26.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Account & Security", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "@${user.username}",
+                                color = CyanNeon,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        TextButton(
+                            enabled = !deletingAccount,
+                            onClick = {
+                                showSettingsDialog = false
+                                deleteConfirmText = ""
+                                deleteLocalError = null
+                            }
+                        ) {
+                            Text("Done", color = TextSecondary)
+                        }
+                    }
+
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
+                            .bouncyClick(enabled = !deletingAccount) {
+                                showSettingsDialog = false
+                                onLogout()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Sign Out of Device", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Log Out", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Surface(
+                        color = DangerRed.copy(alpha = 0.11f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, DangerSoft.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Delete Account Permanently",
+                                color = DangerSoft,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = "Permanently erases your profile, sessions, friends list, and message requests. This cannot be undone.",
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                            OutlinedTextField(
+                                value = deleteConfirmText,
+                                onValueChange = {
+                                    deleteConfirmText = it
+                                    deleteLocalError = null
+                                },
+                                label = { Text("Type DELETE to confirm") },
+                                placeholder = { Text("DELETE") },
+                                singleLine = true,
+                                enabled = !deletingAccount,
+                                colors = synloFieldColors(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (deleteLocalError != null) {
+                                Text(
+                                    text = deleteLocalError!!,
+                                    color = DangerSoft,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            GradientActionButton(
+                                text = "Permanently Delete Account",
+                                loading = deletingAccount,
+                                danger = true,
+                                onClick = {
+                                    if (deleteConfirmText.trim().uppercase() != "DELETE") {
+                                        deleteLocalError = "Type DELETE to confirm permanent deletion."
+                                    } else {
+                                        onDeleteAccount {
+                                            showSettingsDialog = false
+                                            deleteConfirmText = ""
+                                            deleteLocalError = null
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
                 Surface(
-                    color = BgSurface,
-                    shape = RoundedCornerShape(16.dp),
+                    color = BgGlass,
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, BorderSoft, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onOpenFriend(f) }
+                        .border(1.dp, LightCatcherBorder, RoundedCornerShape(22.dp))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box {
+                                BrandHexBadge(sizeDp = 44)
+                                Box(
+                                    modifier = Modifier
+                                        .size(11.dp)
+                                        .align(Alignment.BottomEnd)
+                                        .clip(CircleShape)
+                                        .background(BgVoid)
+                                        .padding(2.dp)
+                                        .clip(CircleShape)
+                                        .background(EmeraldLive)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = user.displayName,
+                                    color = TextPrimary,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    color = CyanNeon.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .padding(top = 3.dp)
+                                        .bouncyClick {
+                                            copyToClipboard(context, "Synlo Handle", "@${user.username}")
+                                            onToast("Copied @${user.username}")
+                                        }
+                                ) {
+                                    Text(
+                                        text = "@${user.username}  •  Copy",
+                                        color = CyanNeon,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            color = BgElevated,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(IndigoPrimary.copy(alpha = 0.22f)),
-                            contentAlignment = Alignment.Center
+                                .size(42.dp)
+                                .border(1.dp, LightCatcherBorder, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .bouncyClick {
+                                    deleteConfirmText = ""
+                                    deleteLocalError = null
+                                    showSettingsDialog = true
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                SettingsGearIcon(tint = TextPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    color = BgGlass,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SearchIcon(tint = TextMuted)
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text("Search friends or @handles...", color = TextMuted, fontSize = 14.sp)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                                cursorBrush = SolidColor(CyanNeon),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Text(
+                                text = "Clear",
+                                color = CyanNeon,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.bouncyClick { searchQuery = "" }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (friends.isNotEmpty() && searchQuery.isEmpty()) {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(friends, key = { "quick_" + it.friendId }) { f ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .bouncyClick { onOpenFriend(f) }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(avatarBrushFor(f.username))
+                                        .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 19.sp
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = f.displayName.substringBefore(" "),
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (unseen.isNotEmpty()) {
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = "MESSAGE REQUESTS",
+                            color = CyanNeon,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                        Surface(
+                            color = CyanNeon.copy(alpha = 0.18f),
+                            shape = CircleShape
                         ) {
                             Text(
-                                text = f.displayName.firstOrNull()?.uppercase() ?: "S",
-                                color = IndigoBright,
+                                text = unseen.size.toString(),
+                                color = CyanNeon,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
                             )
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    }
+                }
+                items(unseen, key = { it.senderId }) { req ->
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlow, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .bouncyClick { onOpenUnseen(req) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(avatarBrushFor(req.username)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = req.displayName.firstOrNull()?.uppercase() ?: "?",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = req.displayName,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = req.lastMessage,
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = CyanNeon.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "REVIEW",
+                                    color = CyanNeon,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "DIRECT CHANNELS (${filteredFriends.size})",
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            if (filteredFriends.isEmpty()) {
+                item {
+                    Surface(
+                        color = BgGlass,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(22.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BrandHexBadge(sizeDp = 44)
                             Text(
-                                text = f.displayName,
-                                color = TextMain,
-                                fontWeight = FontWeight.SemiBold,
+                                text = if (searchQuery.isEmpty()) "Your channel list is clear" else "No matching friends",
+                                color = TextPrimary,
                                 fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "@${f.username}",
+                                text = if (searchQuery.isEmpty()) "Tap + Add Friend below or launch an Anonymous Room to start chatting." else "Try a different name or @handle.",
                                 color = TextMuted,
                                 fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                textAlign = TextAlign.Center
                             )
                         }
+                    }
+                }
+            } else {
+                items(filteredFriends, key = { it.friendId }) { f ->
+                    val lastCachedMsg = preloadedChats[f.dmRoomCode]?.lastOrNull()
+                    val previewSubtitle = when {
+                        lastCachedMsg == null -> "@${f.username}"
+                        lastCachedMsg.content.isNotBlank() -> lastCachedMsg.content
+                        lastCachedMsg.imageData.isNotBlank() -> "Photo"
+                        else -> "@${f.username}"
+                    }
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, LightCatcherBorder, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .bouncyClick { onOpenFriend(f) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(avatarBrushFor(f.username)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = f.displayName,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (lastCachedMsg != null && lastCachedMsg.senderId == user.id) {
+                                        MessageTicksIcon(state = lastCachedMsg.deliveryState)
+                                    }
+                                    Text(
+                                        text = previewSubtitle,
+                                        color = TextMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = IndigoCore.copy(alpha = 0.22f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.border(1.dp, IndigoCore.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            ) {
+                                Text(
+                                    text = "Open",
+                                    color = Color(0xFFA5B4FC),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            color = Color(0xEB11182B),
+            shape = RoundedCornerShape(99.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .border(1.dp, LightCatcherBorder, RoundedCornerShape(99.dp))
+        ) {
+            Row(
+                modifier = Modifier.padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(BrandGradient)
+                        .bouncyClick { showAddFriendDialog = true }
+                        .padding(horizontal = 18.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PlusIcon(tint = Color.White)
                         Text(
-                            text = "Chat",
-                            color = IndigoBright,
-                            fontWeight = FontWeight.SemiBold,
+                            text = "Add Friend",
+                            color = Color.White,
                             fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(BgElevated)
+                        .border(1.dp, BorderGlass, RoundedCornerShape(99.dp))
+                        .bouncyClick { showAnonDialog = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        GhostMaskIcon(tint = CyanNeon)
+                        Text(
+                            text = "Anonymous",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -1213,14 +2258,41 @@ private fun ChatScreen(
     messages: List<ChatMessage>,
     onlineCount: Int,
     unseenBusy: Boolean,
+    onToast: (String) -> Unit,
     onBack: () -> Unit,
     onSend: (String, String) -> Unit,
     onUnseenAction: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var inputText by remember { mutableStateOf("") }
     var pendingImageData by remember { mutableStateOf("") }
+    var previewImageBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    val pulseTransition = rememberInfiniteTransition(label = "livePresence")
+    val liveDotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "liveDotAlpha"
+    )
+
+    val isAtBottom by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            messages.isEmpty() || lastVisible >= messages.size - 2
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && isAtBottom) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
 
     val galleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 6)
@@ -1233,224 +2305,460 @@ private fun ChatScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Surface(
-            color = BgSurface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, BorderSoft, RoundedCornerShape(0.dp))
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+    if (previewImageBitmap != null) {
+        Dialog(onDismissRequest = { previewImageBitmap = null }) {
+            Surface(
+                color = BgCard,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(22.dp))
+                    .bouncyClick { previewImageBitmap = null }
             ) {
-                IconButton(onClick = onBack) {
-                    BackArrowIcon(tint = TextMain)
-                }
-                Spacer(Modifier.width(4.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = target.title,
-                        color = TextMain,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Image(
+                        bitmap = previewImageBitmap!!.asImageBitmap(),
+                        contentDescription = "Full Photo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 460.dp)
+                            .clip(RoundedCornerShape(14.dp))
                     )
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "${target.badge} • $onlineCount online",
-                        color = CyanAccent,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Tap anywhere to close",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
                     )
                 }
             }
         }
+    }
 
-        if (target.isUnseen) {
+    val canSend = inputText.trim().isNotEmpty() || pendingImageData.isNotEmpty()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Surface(
-                color = BgElevated,
-                modifier = Modifier.fillMaxWidth()
+                color = BgGlass,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(20.dp))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
+                            .bouncyClick { onBack() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            BackArrowIcon(tint = TextPrimary)
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(avatarBrushFor(target.badge)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = target.title.firstOrNull()?.uppercase() ?: "S",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = target.title,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(EmeraldLive.copy(alpha = liveDotAlpha))
+                            )
+                            Text(
+                                text = "${target.badge}  •  $onlineCount online",
+                                color = CyanNeon,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (target.isAnon) {
+                        Surface(
+                            color = CyanNeon.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .border(1.dp, CyanNeon.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .bouncyClick {
+                                    copyToClipboard(context, "Synlo Room Code", target.code)
+                                    onToast("Copied room code ${target.code}")
+                                }
+                        ) {
+                            Text(
+                                text = "Copy Code",
+                                color = CyanNeon,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = target.isUnseen) {
+                Surface(
+                    color = BgCard,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { if (!unseenBusy) onUnseenAction("save") },
+                            enabled = !unseenBusy,
+                            shape = RoundedCornerShape(11.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (unseenBusy) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            } else {
+                                Text("Accept Friend", fontSize = 12.sp, color = Color.White, maxLines = 1, softWrap = false)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { if (!unseenBusy) onUnseenAction("dismiss") },
+                            enabled = !unseenBusy,
+                            shape = RoundedCornerShape(11.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextPrimary),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Ignore", fontSize = 12.sp, color = TextPrimary, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = { if (!unseenBusy) onUnseenAction("block") },
+                            enabled = !unseenBusy,
+                            shape = RoundedCornerShape(11.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = DangerSoft),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Block", fontSize = 12.sp, color = DangerSoft, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                contentPadding = PaddingValues(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (messages.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                color = BgGlass,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.border(1.dp, BorderGlass, RoundedCornerShape(18.dp))
+                            ) {
+                                Text(
+                                    text = "End-to-end live session ready. Say hello!",
+                                    color = TextMuted,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                items(messages, key = { it.id }) { m ->
+                    val isSent = m.senderId == myId
+                    val bubbleShape = if (isSent) {
+                        RoundedCornerShape(20.dp, 20.dp, 5.dp, 20.dp)
+                    } else {
+                        RoundedCornerShape(20.dp, 20.dp, 20.dp, 5.dp)
+                    }
+                    val timeLabel = remember(m.createdAt) {
+                        val raw = m.createdAt
+                        val tPart = if ("T" in raw) raw.substringAfter("T") else raw.substringAfter(" ", raw)
+                        if (tPart.length >= 5) tPart.take(5) else ""
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isSent) Arrangement.End else Arrangement.Start,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        if (!isSent) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(avatarBrushFor(m.senderName)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = m.senderName.firstOrNull()?.uppercase() ?: "?",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = 285.dp)
+                                .clip(bubbleShape)
+                                .background(
+                                    if (isSent) Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1)))
+                                    else SolidColor(BgElevated)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isSent) SolidColor(Color.White.copy(alpha = 0.2f)) else LightCatcherBorder,
+                                    bubbleShape
+                                )
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                                if (!isSent) {
+                                    Text(
+                                        text = m.senderName,
+                                        color = CyanNeon,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                }
+                                val bmp = remember(m.imageData) { decodeDataUrlBitmap(m.imageData) }
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .bouncyClick { previewImageBitmap = bmp }
+                                    )
+                                    if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
+                                }
+                                if (m.content.isNotBlank()) {
+                                    Text(m.content, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp)
+                                }
+                                if (timeLabel.isNotEmpty() || isSent) {
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .padding(top = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (timeLabel.isNotEmpty()) {
+                                            Text(
+                                                text = timeLabel,
+                                                color = Color.White.copy(alpha = 0.65f),
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                        if (isSent) {
+                                            MessageTicksIcon(state = m.deliveryState)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = pendingImageData.isNotBlank()) {
+                val previewBmp = remember(pendingImageData) { decodeDataUrlBitmap(pendingImageData) }
+                Surface(
+                    color = BgCard,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (previewBmp != null) {
+                                Image(
+                                    bitmap = previewBmp.asImageBitmap(),
+                                    contentDescription = "Attachment",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                )
+                            }
+                            Text("Image ready to send", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(onClick = { pendingImageData = "" }) {
+                            Text("Remove", color = DangerSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = BgGlass,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(24.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = { if (!unseenBusy) onUnseenAction("save") },
-                        enabled = !unseenBusy,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary, contentColor = Color.White),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f)
+                    Surface(
+                        color = BgElevated,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .border(1.dp, BorderGlass, CircleShape)
+                            .bouncyClick {
+                                galleryPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
                     ) {
-                        if (unseenBusy) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        } else {
-                            Text("Save Friend", fontSize = 12.sp, color = Color.White, maxLines = 1, softWrap = false)
+                        Box(contentAlignment = Alignment.Center) {
+                            PhotoIcon(tint = TextPrimary)
                         }
                     }
-                    OutlinedButton(
-                        onClick = { if (!unseenBusy) onUnseenAction("dismiss") },
-                        enabled = !unseenBusy,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = TextMain),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Ignore", fontSize = 12.sp, color = TextMain, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = { if (!unseenBusy) onUnseenAction("block") },
-                        enabled = !unseenBusy,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = BgSurface, contentColor = Color(0xFFF87171)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Block", fontSize = 12.sp, color = Color(0xFFF87171), maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
 
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(messages, key = { it.id }) { m ->
-                val isSent = m.senderId == myId
-                val bubbleShape = if (isSent) {
-                    RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)
-                } else {
-                    RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
-                }
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = if (isSent) Alignment.CenterEnd else Alignment.CenterStart
-                ) {
-                    Surface(
-                        color = if (isSent) IndigoBright else BgElevated,
-                        shape = bubbleShape,
+                    Box(
                         modifier = Modifier
-                            .widthIn(max = 290.dp)
+                            .weight(1f)
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                    ) {
+                        if (inputText.isEmpty()) {
+                            Text("Message...", color = TextMuted, fontSize = 14.sp)
+                        }
+                        BasicTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                            cursorBrush = SolidColor(CyanNeon),
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (canSend) BrandGradient else SolidColor(BgElevated)
+                            )
                             .border(
                                 1.dp,
-                                if (isSent) Color.White.copy(alpha = 0.14f) else BorderSoft,
-                                bubbleShape
+                                if (canSend) SolidColor(Color.White.copy(alpha = 0.25f)) else SolidColor(BorderGlass),
+                                CircleShape
                             )
+                            .bouncyClick(enabled = canSend) {
+                                val txt = inputText.trim()
+                                val img = pendingImageData
+                                if (txt.isNotEmpty() || img.isNotEmpty()) {
+                                    onSend(txt, img)
+                                    inputText = ""
+                                    pendingImageData = ""
+                                }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
-                            if (!isSent) {
-                                Text(
-                                    text = m.senderName,
-                                    color = CyanAccent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                                Spacer(Modifier.height(2.dp))
-                            }
-                            val bmp = remember(m.imageData) { decodeDataUrlBitmap(m.imageData) }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(185.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                                if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
-                            }
-                            if (m.content.isNotBlank()) {
-                                Text(m.content, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp)
-                            }
-                        }
+                        SendArrowIcon(tint = if (canSend) Color.White else TextMuted)
                     }
                 }
             }
         }
 
-        if (pendingImageData.isNotBlank()) {
-            Surface(
-                color = BgElevated,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Photo attached", color = CyanAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    TextButton(onClick = { pendingImageData = "" }) {
-                        Text("Remove", color = Color(0xFFF87171), fontSize = 12.sp, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-
-        Surface(
-            color = BgSurface,
-            modifier = Modifier.fillMaxWidth()
+        AnimatedVisibility(
+            visible = !isAtBottom && messages.isNotEmpty(),
+            enter = scaleIn(tween(180)) + fadeIn(tween(180)),
+            exit = scaleOut(tween(150)) + fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 78.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    color = BgElevated,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .border(1.dp, BorderSoft, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            galleryPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        PhotoIcon(tint = TextMain)
-                    }
-                }
-
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = { Text("Message") },
-                    colors = synloFieldColors(),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 3
-                )
-
-                Surface(
-                    color = IndigoPrimary,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            val txt = inputText.trim()
-                            val img = pendingImageData
-                            if (txt.isNotEmpty() || img.isNotEmpty()) {
-                                onSend(txt, img)
-                                inputText = ""
-                                pendingImageData = ""
+            Surface(
+                color = Color(0xF0151F36),
+                shape = RoundedCornerShape(99.dp),
+                modifier = Modifier
+                    .border(1.dp, BorderGlow, RoundedCornerShape(99.dp))
+                    .bouncyClick {
+                        scope.launch {
+                            if (messages.isNotEmpty()) {
+                                listState.animateScrollToItem(messages.size - 1)
                             }
                         }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        SendArrowIcon(tint = Color.White)
                     }
-                }
+            ) {
+                Text(
+                    text = "↓ Latest",
+                    color = CyanNeon,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                )
             }
         }
     }
@@ -1467,4 +2775,3 @@ private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
         null
     }
 }
-

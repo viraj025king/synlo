@@ -249,6 +249,10 @@ async def ws_chat(websocket: WebSocket, room_code: str):
             data = json.loads(raw)
             msg_type = data.get("type")
 
+            if msg_type in ("read", "seen"):
+                reader_id = str(data.get("reader_id") or data.get("user_id") or "").strip()
+                await manager.broadcast(room_code, {"type": "read", "reader_id": reader_id})
+                continue
             if msg_type == "message":
                 content = (data.get("content") or "").strip()
                 image_data = (data.get("image_data") or "").strip()
