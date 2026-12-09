@@ -768,6 +768,8 @@ fun SynloMobileApp() {
                     "inbox" -> {
                     
 
+
+
     if (availableUpdate != null) {
         val upd = availableUpdate!!
         Dialog(onDismissRequest = { if (!downloadingUpdate) availableUpdate = null }) {
