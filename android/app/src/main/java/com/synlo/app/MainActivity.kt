@@ -110,6 +110,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.cos
@@ -180,6 +181,34 @@ private fun currentClockHHmm(): String {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     } catch (_: Exception) {
         ""
+    }
+}
+
+private fun formatMessageClockLocal(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    if (clean.length == 5 && clean[2] == ':') return clean
+    val normalized = clean
+        .replace(" ", "T")
+        .replace(Regex("\\.\\d+"), "")
+        .replace("+00:00", "Z")
+        .let { if (it.contains("T") && !it.endsWith("Z") && !Regex("[+-]\\d{2}:\\d{2}$").containsMatchIn(it)) "${it}Z" else it }
+    return try {
+        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val parsed = parser.parse(normalized)
+        if (parsed != null) {
+            SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
+                timeZone = TimeZone.getDefault()
+            }.format(parsed)
+        } else {
+            val tPart = if ("T" in clean) clean.substringAfter("T") else clean
+            if (tPart.length >= 5) tPart.take(5) else ""
+        }
+    } catch (_: Exception) {
+        val tPart = if ("T" in clean) clean.substringAfter("T") else clean
+        if (tPart.length >= 5) tPart.take(5) else ""
     }
 }
 
@@ -2554,7 +2583,7 @@ private fun ChatScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var inputText by remember { mutableStateOf("") }
-    var pendingImageData by remember { mutableStateOf("") }
+    var pendingImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewImageBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val pulseTransition = rememberInfiniteTransition(label = "livePresence")
@@ -2582,12 +2611,26 @@ private fun ChatScreen(
     }
 
     val galleryPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 6)
-    ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data ?: return@rememberLauncherForActivityResult
+        val pickedUris = mutableListOf<Uri>()
+        val clipData = data.clipData
+        if (clipData != null && clipData.itemCount > 0) {
+            for (i in 0 until minOf(clipData.itemCount, 10)) {
+                clipData.getItemAt(i)?.uri?.let { pickedUris.add(it) }
+            }
+        } else {
+            data.data?.let { pickedUris.add(it) }
+        }
+        if (pickedUris.isNotEmpty()) {
             scope.launch {
-                val encoded = SynloApi.uriToCompressedDataUrl(context, uris.first())
-                if (encoded != null) pendingImageData = encoded
+                val encodedList = pickedUris.mapNotNull { uri ->
+                    SynloApi.uriToCompressedDataUrl(context, uri)
+                }
+                if (encodedList.isNotEmpty()) {
+                    pendingImages = (pendingImages + encodedList).take(10)
+                }
             }
         }
     }
@@ -2758,7 +2801,7 @@ private fun ChatScreen(
     }
 }
 
-    val canSend = inputText.trim().isNotEmpty() || pendingImageData.isNotEmpty()
+    val canSend = inputText.trim().isNotEmpty() || pendingImages.isNotEmpty()
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -2943,9 +2986,7 @@ private fun ChatScreen(
                         RoundedCornerShape(20.dp, 20.dp, 20.dp, 5.dp)
                     }
                     val timeLabel = remember(m.createdAt) {
-                        val raw = m.createdAt
-                        val tPart = if ("T" in raw) raw.substringAfter("T") else raw.substringAfter(" ", raw)
-                        if (tPart.length >= 5) tPart.take(5) else ""
+                        formatMessageClockLocal(m.createdAt)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3037,8 +3078,9 @@ private fun ChatScreen(
                 }
             }
 
-            AnimatedVisibility(visible = pendingImageData.isNotBlank()) {
-                val previewBmp = remember(pendingImageData) { decodeDataUrlBitmap(pendingImageData) }
+            AnimatedVisibility(visible = pendingImages.isNotEmpty()) {
+                val firstImg = pendingImages.firstOrNull().orEmpty()
+                val previewBmp = remember(firstImg) { decodeDataUrlBitmap(firstImg) }
                 Surface(
                     color = BgCard,
                     shape = RoundedCornerShape(16.dp),
@@ -3066,9 +3108,9 @@ private fun ChatScreen(
                                         .clip(RoundedCornerShape(9.dp))
                                 )
                             }
-                            Text("Image ready to send", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (pendingImages.size > 1) "${pendingImages.size} photos ready to send" else "Photo ready to send", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        TextButton(onClick = { pendingImageData = "" }) {
+                        TextButton(onClick = { pendingImages = emptyList() }) {
                             Text("Remove", color = DangerSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
@@ -3095,9 +3137,12 @@ private fun ChatScreen(
                             .size(42.dp)
                             .border(1.dp, BorderGlass, CircleShape)
                             .bouncyClick {
-                                galleryPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                    type = "image/*"
+                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                }
+                                galleryPicker.launch(Intent.createChooser(pickIntent, "Select Photos"))
                             }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -3137,11 +3182,16 @@ private fun ChatScreen(
                             )
                             .bouncyClick(enabled = canSend) {
                                 val txt = inputText.trim()
-                                val img = pendingImageData
-                                if (txt.isNotEmpty() || img.isNotEmpty()) {
-                                    onSend(txt, img)
+                                val imgs = pendingImages
+                                if (imgs.isNotEmpty()) {
+                                    imgs.forEachIndexed { index, imgData ->
+                                        onSend(if (index == 0) txt else "", imgData)
+                                    }
                                     inputText = ""
-                                    pendingImageData = ""
+                                    pendingImages = emptyList()
+                                } else if (txt.isNotEmpty()) {
+                                    onSend(txt, "")
+                                    inputText = ""
                                 }
                             },
                         contentAlignment = Alignment.Center
