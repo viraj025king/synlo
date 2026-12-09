@@ -655,6 +655,7 @@ fun SynloMobileApp() {
         wsRef?.close(1000, "switch")
         wsRef = null
         activeChat = target
+        CurrentForegroundRoom.activeRoomCode = target.code
         onlineCount = 1
 
         // Instant zero-latency render from preloaded cache

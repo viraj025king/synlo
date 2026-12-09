@@ -1228,3 +1228,27 @@ def broadcast_v110_update_notice(target_user_id: str | None = None):
         traceback.print_exc()
     finally:
         conn.close()
+
+
+def get_dm_recipient_ids(sender_id: str, dm_room_code: str) -> list[str]:
+    if not dm_room_code.upper().startswith("DM-"):
+        return []
+    conn = _DB()
+    conn.execute("SELECT user_id, friend_user_id FROM friends WHERE dm_room_code = ?", (dm_room_code.upper(),))
+    pairs = conn.cur.fetchall()
+    if not pairs:
+        conn.close()
+        return []
+    recipient_ids = {p["user_id"] for p in pairs if p["user_id"] != sender_id} | {
+        p["friend_user_id"] for p in pairs if p["friend_user_id"] != sender_id
+    }
+    allowed = []
+    for rec_id in recipient_ids:
+        conn.execute(
+            "SELECT 1 FROM blocked_users WHERE user_id = ? AND blocked_user_id = ?",
+            (rec_id, sender_id),
+        )
+        if not conn.cur.fetchone():
+            allowed.append(rec_id)
+    conn.close()
+    return allowed

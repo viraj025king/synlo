@@ -1,0 +1,231 @@
+package com.synlo.app
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class SynloNotificationService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var connectJob: Job? = null
+    private var activeWs: WebSocket? = null
+
+    private val wsClient = OkHttpClient.Builder()
+        .pingInterval(25, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannels()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+        if (intent?.action == ACTION_STOP) {
+            prefs.edit().remove("notif_user_id").remove("notif_token").apply()
+            activeWs?.close(1000, "logout")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val userId = intent?.getStringExtra(EXTRA_USER_ID) ?: prefs.getString("notif_user_id", "").orEmpty()
+        val token = intent?.getStringExtra(EXTRA_TOKEN) ?: prefs.getString("notif_token", "").orEmpty()
+
+        if (userId.isBlank() || token.isBlank()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        prefs.edit().putString("notif_user_id", userId).putString("notif_token", token).apply()
+
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            100,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val fgNotification = NotificationCompat.Builder(this, CHANNEL_SERVICE)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Synlo")
+            .setContentText("Connected for live messages & calls")
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(openPending)
+            .build()
+
+        startForeground(FG_NOTIF_ID, fgNotification)
+        startSocketLoop(userId, token)
+        return START_STICKY
+    }
+
+    private fun startSocketLoop(userId: String, token: String) {
+        connectJob?.cancel()
+        connectJob = serviceScope.launch {
+            while (isActive) {
+                try {
+                    val encodedToken = URLEncoder.encode(token, "UTF-8")
+                    val req = Request.Builder()
+                        .url("wss://synlo.onrender.com/ws/user/$userId?token=$encodedToken")
+                        .build()
+
+                    var closedSignal = false
+                    val ws = wsClient.newWebSocket(req, object : WebSocketListener() {
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            handleIncomingEvent(text)
+                        }
+
+                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                            closedSignal = true
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            closedSignal = true
+                        }
+                    })
+                    activeWs = ws
+
+                    while (isActive && !closedSignal) {
+                        delay(3000)
+                    }
+                } catch (_: Exception) {
+                }
+                delay(4000)
+            }
+        }
+    }
+
+    private fun handleIncomingEvent(raw: String) {
+        if (raw == "pong") return
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val type = obj.optString("type", "")
+        if (type == "new_dm_notification") {
+            val roomCode = obj.optString("room_code", "")
+            val senderName = obj.optString("sender_name", "New Message")
+            val preview = obj.optString("preview", "Sent you a message")
+            if (roomCode.isNotBlank() && CurrentForegroundRoom.activeRoomCode != roomCode) {
+                postDmNotification(roomCode, senderName, preview)
+            }
+        }
+    }
+
+    private fun postDmNotification(roomCode: String, senderName: String, preview: String) {
+        val tapIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("open_room_code", roomCode)
+            putExtra("open_room_title", senderName)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            roomCode.hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(senderName)
+            .setContentText(preview)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(roomCode.hashCode(), notification)
+    }
+
+    private fun ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val serviceChannel = NotificationChannel(
+                CHANNEL_SERVICE,
+                "Synlo Connection Service",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                setShowBadge(false)
+            }
+            val msgChannel = NotificationChannel(
+                CHANNEL_MESSAGES,
+                "Direct Messages & Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(serviceChannel)
+            nm.createNotificationChannel(msgChannel)
+        }
+    }
+
+    override fun onDestroy() {
+        activeWs?.close(1000, "destroy")
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val CHANNEL_SERVICE = "synlo_bg_service"
+        const val CHANNEL_MESSAGES = "synlo_dm_alerts"
+        const val FG_NOTIF_ID = 4041
+        const val EXTRA_USER_ID = "user_id"
+        const val EXTRA_TOKEN = "token"
+        const val ACTION_STOP = "com.synlo.app.STOP_NOTIF_SERVICE"
+
+        fun start(context: Context, userId: String, token: String) {
+            if (userId.isBlank() || token.isBlank()) return
+            val intent = Intent(context, SynloNotificationService::class.java).apply {
+                putExtra(EXTRA_USER_ID, userId)
+                putExtra(EXTRA_TOKEN, token)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, SynloNotificationService::class.java).apply {
+                action = ACTION_STOP
+            }
+            context.startService(intent)
+        }
+    }
+}
+
+object CurrentForegroundRoom {
+    @Volatile
+    var activeRoomCode: String? = null
+}

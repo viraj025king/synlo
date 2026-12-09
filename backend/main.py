@@ -94,6 +94,32 @@ def _gen_code() -> str:
 class ConnectionManager:
     def __init__(self):
         self.rooms: Dict[str, List[dict]] = {}
+        self.user_sockets: Dict[str, List[WebSocket]] = {}
+
+    async def connect_user(self, user_id: str, ws: WebSocket):
+        await ws.accept()
+        self.user_sockets.setdefault(user_id, [])
+        self.user_sockets[user_id].append(ws)
+
+    def disconnect_user(self, user_id: str, ws: WebSocket):
+        if user_id in self.user_sockets:
+            self.user_sockets[user_id] = [w for w in self.user_sockets[user_id] if w != ws]
+            if not self.user_sockets[user_id]:
+                del self.user_sockets[user_id]
+
+    async def send_to_user(self, user_id: str, payload: dict):
+        dead = []
+        for ws in list(self.user_sockets.get(user_id, [])):
+            try:
+                await ws.send_text(json.dumps(payload))
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect_user(user_id, ws)
+
+    def is_user_in_room(self, room_code: str, user_id: str) -> bool:
+        code = room_code.upper()
+        return any(c["client_id"] == user_id for c in self.rooms.get(code, []))
 
     async def connect(self, room_code: str, ws: WebSocket, client_id: str, sender_name: str):
         await ws.accept()
@@ -298,6 +324,36 @@ def open_anon_room(req: AnonymousRoomRequest):
     return {"room": room, "messages": db.get_messages(code)}
 
 
+
+@app.websocket("/ws/user/{user_id}")
+async def ws_user_channel(websocket: WebSocket, user_id: str):
+    token = websocket.query_params.get("token", "")
+    user = db.get_user_by_token(token)
+    if not user or user["id"] != user_id:
+        await websocket.close(code=4001)
+        return
+    await manager.connect_user(user_id, websocket)
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            if raw == "ping":
+                await websocket.send_text("pong")
+                continue
+            data = json.loads(raw)
+            msg_type = data.get("type", "")
+            # Relay WebRTC call signaling directly to target peer
+            if msg_type.startswith("call_") or msg_type.startswith("webrtc_"):
+                target_user_id = str(data.get("target_user_id") or "").strip()
+                if target_user_id:
+                    data["from_user_id"] = user["id"]
+                    data["from_username"] = user["username"]
+                    await manager.send_to_user(target_user_id, data)
+    except WebSocketDisconnect:
+        manager.disconnect_user(user_id, websocket)
+    except Exception:
+        manager.disconnect_user(user_id, websocket)
+
+
 @app.websocket("/ws/{room_code}")
 async def ws_chat(websocket: WebSocket, room_code: str):
     code = room_code.strip().upper()
@@ -336,6 +392,20 @@ async def ws_chat(websocket: WebSocket, room_code: str):
 
                 saved = db.save_message(code, client_id, sender_name, content, image_data)
                 await manager.broadcast(code, {"type": "message", "message": saved})
+                if user and code.startswith("DM-"):
+                    preview_text = content if content else "Sent a photo"
+                    for rec_id in db.get_dm_recipient_ids(client_id, code):
+                        if not manager.is_user_in_room(code, rec_id):
+                            await manager.send_to_user(
+                                rec_id,
+                                {
+                                    "type": "new_dm_notification",
+                                    "room_code": code,
+                                    "sender_id": client_id,
+                                    "sender_name": sender_name,
+                                    "preview": preview_text[:140],
+                                },
+                            )
 
             elif msg_type == "typing":
                 await manager.broadcast(
