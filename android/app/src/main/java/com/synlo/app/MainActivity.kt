@@ -17,9 +17,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-Factory
+import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
@@ -87,7 +86,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -114,6 +112,9 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import android.content.Intent
+import android.provider.Settings
+import androidx.core.content.FileProvider
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -412,6 +413,36 @@ fun SynloMobileApp() {
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var onlineCount by remember { mutableIntStateOf(1) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+
+    fun triggerApkInstall(apkFile: java.io.File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            updateError = "Enable 'Allow from this source' for Synlo, then tap Update & Install again."
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+            return
+        }
+        val apkUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(installIntent)
+    }
+
+    LaunchedEffect(Unit) {
+        availableUpdate = SynloApi.checkForAppUpdate(BuildConfig.VERSION_NAME)
+    }
     var wsRef by remember { mutableStateOf<WebSocket?>(null) }
 
     var addingFriend by remember { mutableStateOf(false) }
@@ -735,7 +766,105 @@ fun SynloMobileApp() {
                         }
                     }
                     "inbox" -> {
-                        val currentUser = user
+                    
+
+    if (availableUpdate != null) {
+        val upd = availableUpdate!!
+        Dialog(onDismissRequest = { if (!downloadingUpdate) availableUpdate = null }) {
+            Surface(
+                color = BgCard,
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(26.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Update Available • v${upd.versionName}",
+                        color = CyanNeon,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "You are on v${BuildConfig.VERSION_NAME}. Update directly inside Synlo:",
+                        color = TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
+                    ) {
+                        Text(
+                            text = upd.releaseNotes.take(320),
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    if (downloadingUpdate) {
+                        LinearProgressIndicator(
+                            progress = { updateDownloadProgress },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(99.dp)),
+                            color = CyanNeon
+                        )
+                        Text(
+                            text = "Downloading update... ${(updateDownloadProgress * 100).toInt()}%",
+                            color = CyanNeon,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (updateError != null) {
+                        Text(text = updateError!!, color = Color(0xFFF87171), fontSize = 12.sp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (!downloadingUpdate) {
+                            OutlinedButton(
+                                onClick = { availableUpdate = null },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Later", color = TextSecondary)
+                            }
+                        }
+                        Button(
+                            enabled = !downloadingUpdate,
+                            onClick = {
+                                downloadingUpdate = true
+                                updateDownloadProgress = 0f
+                                updateError = null
+                                scope.launch {
+                                    try {
+                                        val file = SynloApi.downloadUpdateApk(context, upd.apkDownloadUrl) { prog ->
+                                            updateDownloadProgress = prog
+                                        }
+                                        downloadingUpdate = false
+                                        triggerApkInstall(file)
+                                    } catch (e: Exception) {
+                                        downloadingUpdate = false
+                                        updateError = e.message ?: "Update failed"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(if (downloadingUpdate) "Downloading..." else "Update & Install")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val currentUser = user
                         if (currentUser != null) {
                             InboxScreen(
                                 user = currentUser,
@@ -821,7 +950,7 @@ fun SynloMobileApp() {
                                     scope.launch {
                                         try {
                                             val updated = SynloApi.updateProfile(token, newUsername, newBio)
-                                            currentUser = updated
+                                            user = updated
                                             onDone(null)
                                         } catch (e: Exception) {
                                             onDone(e.message ?: "Failed to update profile")
@@ -1223,6 +1352,9 @@ private fun OtpSegmentedDisplay(code: String) {
             }
         }
     }
+
+
+
 }
 
 @Composable
@@ -2424,7 +2556,7 @@ private fun ChatScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
-                    .border(1.dp, SynloBorder, RoundedCornerShape(24.dp)),
+                    .border(1.dp, BorderGlass, RoundedCornerShape(24.dp)),
                 color = Color(0xF50B1020)
             ) {
                 Column(
@@ -2439,7 +2571,7 @@ private fun ChatScreen(
                     ) {
                         Text(
                             text = "Pinch to zoom • Drag to pan",
-                            color = SynloTextMuted,
+                            color = TextMuted,
                             fontSize = 12.sp
                         )
                         Surface(
@@ -2467,12 +2599,12 @@ private fun ChatScreen(
                                         Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                            color = SynloCyan.copy(alpha = 0.2f),
+                            color = CyanNeon.copy(alpha = 0.2f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
                                 text = "Save to Gallery",
-                                color = SynloCyan,
+                                color = CyanNeon,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2519,21 +2651,19 @@ private fun ChatScreen(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Reset Zoom", color = SynloTextPrimary, fontSize = 13.sp)
+                            Text("Reset Zoom", color = TextPrimary, fontSize = 13.sp)
                         }
                         Button(
                             onClick = { previewImageBitmap = null },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = SynloIndigo)
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore)
                         ) {
                             Text("Close", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
-        }
-    }
         }
     }
 
@@ -2875,7 +3005,7 @@ private fun ChatScreen(
                             .border(1.dp, BorderGlass, CircleShape)
                             .bouncyClick {
                                 galleryPicker.launch(
-                                    "image/*"
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             }
                     ) {

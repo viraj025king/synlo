@@ -21,6 +21,12 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
+data class AppUpdateInfo(
+    val versionName: String,
+    val releaseNotes: String,
+    val apkDownloadUrl: String
+)
+
 data class UserProfile(
     val id: String,
     val username: String,
@@ -93,6 +99,12 @@ object SynloApi {
     const val WS_BASE_URL = "wss://synlo.onrender.com"
 
     private val client = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            val reqWithVer = chain.request().newBuilder()
+                .header("X-App-Version", BuildConfig.VERSION_NAME)
+                .build()
+            chain.proceed(reqWithVer)
+        }
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
@@ -246,7 +258,7 @@ object SynloApi {
             val payload = JSONObject()
                 .put("username", username.trim())
                 .put("bio", bio.trim())
-            val body = payload.toString().toRequestBody(jsonMedia)
+            val body = payload.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder()
                 .url("$BASE_URL/api/profile/update")
                 .header("Authorization", "Bearer $token")
@@ -408,8 +420,7 @@ object SynloApi {
                 senderId = item.getString("sender_id"),
                 username = item.getString("username"),
                 displayName = item.getString("display_name"),
-                dmRoomCode = item.getString("dm_room_code"),
-                lastMessage = item.optString("last_message", "Sent you a message")
+                dmRoomCode = item.getString("dm_room_code"), "Sent you a message")
             )
         }
     }
@@ -448,6 +459,89 @@ object SynloApi {
         } catch (_: Exception) {
             rawIso.substringAfter("T", rawIso).take(5)
         }
+    }
+
+
+
+    private fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
+        val rParts = remoteTag.trim().removePrefix("v").removePrefix("V").split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val cParts = currentVersion.trim().removePrefix("v").removePrefix("V").split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val maxLen = maxOf(rParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val r = rParts.getOrElse(i) { 0 }
+            val c = cParts.getOrElse(i) { 0 }
+            if (r > c) return true
+            if (r < c) return false
+        }
+        return false
+    }
+
+    suspend fun checkForAppUpdate(currentVersion: String): AppUpdateInfo? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/viraj025king/synlo/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val tag = obj.optString("tag_name", "").trim()
+                if (tag.isBlank() || !isNewerVersion(tag, currentVersion)) return@withContext null
+                val assets = obj.optJSONArray("assets") ?: return@withContext null
+                var apkUrl = ""
+                for (i in 0 until assets.length()) {
+                    val a = assets.getJSONObject(i)
+                    val name = a.optString("name", "")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = a.optString("browser_download_url", "")
+                        break
+                    }
+                }
+                if (apkUrl.isBlank()) return@withContext null
+                AppUpdateInfo(
+                    versionName = tag.removePrefix("v").removePrefix("V"),
+                    releaseNotes = obj.optString("body", "Bug fixes and improvements.").ifBlank { "Bug fixes and improvements." },
+                    apkDownloadUrl = apkUrl
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun downloadUpdateApk(
+        context: Context,
+        apkUrl: String,
+        onProgress: (Float) -> Unit
+    ): java.io.File = withContext(Dispatchers.IO) {
+        val updatesDir = java.io.File(context.cacheDir, "updates").apply { mkdirs() }
+        val outFile = java.io.File(updatesDir, "synlo-update.apk")
+        if (outFile.exists()) outFile.delete()
+        val req = Request.Builder().url(apkUrl).get().build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Download failed (HTTP ${resp.code})")
+            val body = resp.body ?: throw IllegalStateException("Empty update file")
+            val totalBytes = body.contentLength()
+            body.byteStream().use { input ->
+                java.io.FileOutputStream(outFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        output.write(buf, 0, read)
+                        downloaded += read
+                        if (totalBytes > 0) {
+                            onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                    output.flush()
+                }
+            }
+        }
+        onProgress(1f)
+        outFile
     }
 
 }

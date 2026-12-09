@@ -29,6 +29,7 @@ app.add_middleware(
 @app.on_event("startup")
 def startup():
     db.init_db()
+    db.broadcast_v110_update_notice()
 
 
 class RegisterStartRequest(BaseModel):
