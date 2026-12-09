@@ -1106,7 +1106,7 @@ def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
 
 
 def broadcast_v110_update_notice():
-    conn = _connect()
+    conn = _DB()
     try:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sys_id = "synlo_official_system"
