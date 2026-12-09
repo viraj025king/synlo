@@ -420,7 +420,8 @@ object SynloApi {
                 senderId = item.getString("sender_id"),
                 username = item.getString("username"),
                 displayName = item.getString("display_name"),
-                dmRoomCode = item.getString("dm_room_code"), "Sent you a message")
+                dmRoomCode = item.getString("dm_room_code"),
+                preview = item.optString("last_message", "Sent you a message")
             )
         }
     }

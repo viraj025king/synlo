@@ -2280,7 +2280,7 @@ private fun InboxScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = req.lastMessage,
+                                    text = req.preview.ifBlank { "Sent you a message" },
                                     color = TextSecondary,
                                     fontSize = 12.sp,
                                     maxLines = 1,
