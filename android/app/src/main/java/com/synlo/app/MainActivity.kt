@@ -243,6 +243,133 @@ private fun Modifier.bouncyClick(
         }
 }
 
+@Suppress("DEPRECATION")
+@Composable
+private fun RichMessageText(
+    rawText: String,
+    textColor: Color = Color.White,
+    linkColor: Color = CyanNeon,
+    fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
+    lineHeight: androidx.compose.ui.unit.TextUnit = 19.sp
+) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    val normalized = remember(rawText) {
+        rawText.lines().joinToString("\n") { line ->
+            when {
+                line.startsWith("> ") -> "▎ " + line.removePrefix("> ")
+                line.startsWith("- ") -> "• " + line.removePrefix("- ")
+                line.startsWith("* ") && !line.startsWith("**") -> "• " + line.removePrefix("* ")
+                else -> line
+            }
+        }
+    }
+    val annotated = remember(normalized, textColor, linkColor) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            val tokenRegex = Regex(
+                """(https?://[^\s)]+)|(\*\*\*(.+?)\*\*\*)|(\*\*(.+?)\*\*)|(__(.+?)__)|(\*(.+?)\*)|(_(.+?)_)|(~~(.+?)~~)|(`([^`]+)`)"""
+            )
+            var lastIndex = 0
+            for (match in tokenRegex.findAll(normalized)) {
+                if (match.range.first > lastIndex) {
+                    append(normalized.substring(lastIndex, match.range.first))
+                }
+                val url = match.groups[1]?.value
+                val boldItalic = match.groups[3]?.value
+                val bold = match.groups[5]?.value
+                val underline = match.groups[7]?.value
+                val italicStar = match.groups[9]?.value
+                val italicUnder = match.groups[11]?.value
+                val strike = match.groups[13]?.value
+                val code = match.groups[15]?.value
+
+                when {
+                    url != null -> {
+                        pushStringAnnotation(tag = "URL", annotation = url)
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                color = linkColor,
+                                textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+                                fontWeight = FontWeight.Medium
+                            )
+                        )
+                        append(url)
+                        pop()
+                        pop()
+                    }
+                    boldItalic != null -> {
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                fontWeight = FontWeight.Bold,
+                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                            )
+                        )
+                        append(boldItalic)
+                        pop()
+                    }
+                    bold != null -> {
+                        pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
+                        append(bold)
+                        pop()
+                    }
+                    underline != null -> {
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                            )
+                        )
+                        append(underline)
+                        pop()
+                    }
+                    italicStar != null || italicUnder != null -> {
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                            )
+                        )
+                        append(italicStar ?: italicUnder ?: "")
+                        pop()
+                    }
+                    strike != null -> {
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough
+                            )
+                        )
+                        append(strike)
+                        pop()
+                    }
+                    code != null -> {
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                background = Color(0x33000000),
+                                color = CyanNeon
+                            )
+                        )
+                        append(" $code ")
+                        pop()
+                    }
+                }
+                lastIndex = match.range.last + 1
+            }
+            if (lastIndex < normalized.length) {
+                append(normalized.substring(lastIndex))
+            }
+        }
+    }
+
+    androidx.compose.foundation.text.ClickableText(
+        text = annotated,
+        style = TextStyle(color = textColor, fontSize = fontSize, lineHeight = lineHeight),
+        onClick = { offset ->
+            annotated.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                .firstOrNull()?.let { span ->
+                    runCatching { uriHandler.openUri(span.item) }
+                }
+        }
+    )
+}
+
 @Composable
 private fun synloFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = TextPrimary,
@@ -3050,7 +3177,7 @@ private fun ChatScreen(
                                     if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
                                 }
                                 if (m.content.isNotBlank()) {
-                                    Text(m.content, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp)
+                                    RichMessageText(rawText = m.content, textColor = Color.White, fontSize = 14.sp, lineHeight = 19.sp)
                                 }
                                 if (timeLabel.isNotEmpty() || isSent) {
                                     Row(
