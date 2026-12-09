@@ -1115,7 +1115,8 @@ def broadcast_v110_update_notice(target_user_id: str | None = None):
         if not existing_sys:
             conn.execute(
                 """INSERT INTO users (id, username, email, phone, display_name, password_hash, is_verified, created_at, uid, bio)
-                   VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                   ON CONFLICT (id) DO NOTHING""",
                 (sys_id, "synlo", "team@synlo.app", None, "synlo", "SYSTEM_LOCKED", now_iso, "10000000", "Official Synlo Updates"),
             )
         if target_user_id and target_user_id != sys_id:
@@ -1126,21 +1127,27 @@ def broadcast_v110_update_notice(target_user_id: str | None = None):
         notice_text = (
             "Synlo v1.1.0 is live! Update now for local IST timestamps, keyboard input fix, "
             "multi-image gallery picker, pinch-to-zoom & Save to Gallery, unique editable @username + UID search, "
-            "and automatic in-app updates: https://github.com/viraj025king/synlo/releases/latest"
+            "and automatic in-app updates:\nhttps://github.com/viraj025king/synlo/releases/latest"
         )
         for u in users:
             pair = sorted([sys_id, u["id"]])
             dm_code = f"DM-{pair[0][:4]}{pair[1][:4]}".upper()
             conn.execute(
-                "INSERT OR IGNORE INTO rooms (code, name, is_anonymous, created_by, created_at) VALUES (?, ?, 0, ?, ?)",
+                """INSERT INTO rooms (code, name, is_anonymous, created_by, created_at)
+                   VALUES (?, ?, 0, ?, ?)
+                   ON CONFLICT (code) DO NOTHING""",
                 (dm_code, "synlo", sys_id, now_iso),
             )
             conn.execute(
-                "INSERT OR IGNORE INTO friends (user_id, friend_user_id, dm_room_code, created_at) VALUES (?, ?, ?, ?)",
+                """INSERT INTO friends (user_id, friend_user_id, dm_room_code, created_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT (user_id, friend_user_id) DO NOTHING""",
                 (u["id"], sys_id, dm_code, now_iso),
             )
             conn.execute(
-                "INSERT OR IGNORE INTO friends (user_id, friend_user_id, dm_room_code, created_at) VALUES (?, ?, ?, ?)",
+                """INSERT INTO friends (user_id, friend_user_id, dm_room_code, created_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT (user_id, friend_user_id) DO NOTHING""",
                 (sys_id, u["id"], dm_code, now_iso),
             )
             conn.execute(
