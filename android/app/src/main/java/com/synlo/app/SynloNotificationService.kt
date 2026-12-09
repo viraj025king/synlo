@@ -39,6 +39,7 @@ class SynloNotificationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         ensureNotificationChannels()
     }
 
@@ -127,11 +128,28 @@ class SynloNotificationService : Service() {
         if (raw == "pong") return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val type = obj.optString("type", "")
+        if (type.startsWith("call_") || type.startsWith("webrtc_")) {
+            SynloLiveBus.emitSignal(obj)
+            if (type == "call_invite") {
+                val callerName = obj.optString("from_username", "Friend")
+                val isVideo = obj.optBoolean("is_video", false)
+                postIncomingCallNotification(callerName, isVideo)
+            }
+            return
+        }
         if (type == "new_dm_notification") {
             val roomCode = obj.optString("room_code", "")
             val senderName = obj.optString("sender_name", "New Message")
             val preview = obj.optString("preview", "Sent you a message")
             if (roomCode.isNotBlank() && CurrentForegroundRoom.activeRoomCode != roomCode) {
+                SynloLiveBus.emitDm(
+                    IncomingDmAlert(
+                        roomCode = roomCode,
+                        senderId = obj.optString("sender_id", ""),
+                        senderName = senderName,
+                        preview = preview
+                    )
+                )
                 postDmNotification(roomCode, senderName, preview)
             }
         }
@@ -165,6 +183,33 @@ class SynloNotificationService : Service() {
         nm.notify(roomCode.hashCode(), notification)
     }
 
+
+    private fun postIncomingCallNotification(callerName: String, isVideo: Boolean) {
+        val tapIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            9091,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val kind = if (isVideo) "Incoming video call" else "Incoming voice call"
+        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(callerName)
+            .setContentText(kind)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setAutoCancel(true)
+            .setFullScreenIntent(pendingIntent, true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(9091, notification)
+    }
+
     private fun ensureNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -188,6 +233,7 @@ class SynloNotificationService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         activeWs?.close(1000, "destroy")
         serviceScope.cancel()
         super.onDestroy()
@@ -195,7 +241,18 @@ class SynloNotificationService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    fun sendRawJson(jsonText: String): Boolean {
+        return activeWs?.send(jsonText) ?: false
+    }
+
     companion object {
+        @Volatile
+        private var instance: SynloNotificationService? = null
+
+        fun sendSignal(payload: JSONObject): Boolean {
+            return instance?.sendRawJson(payload.toString()) ?: false
+        }
+
         const val CHANNEL_SERVICE = "synlo_bg_service"
         const val CHANNEL_MESSAGES = "synlo_dm_alerts"
         const val FG_NOTIF_ID = 4041
@@ -228,4 +285,26 @@ class SynloNotificationService : Service() {
 object CurrentForegroundRoom {
     @Volatile
     var activeRoomCode: String? = null
+}
+
+
+data class IncomingDmAlert(
+    val roomCode: String,
+    val senderId: String,
+    val senderName: String,
+    val preview: String
+)
+
+object SynloLiveBus {
+    private val _callSignals = kotlinx.coroutines.flow.MutableSharedFlow<JSONObject>(extraBufferCapacity = 64)
+    val callSignals = _callSignals
+    fun emitSignal(obj: JSONObject) {
+        _callSignals.tryEmit(obj)
+    }
+
+    private val _incomingDm = kotlinx.coroutines.flow.MutableSharedFlow<IncomingDmAlert>(extraBufferCapacity = 32)
+    val incomingDm = _incomingDm
+    fun emitDm(alert: IncomingDmAlert) {
+        _incomingDm.tryEmit(alert)
+    }
 }

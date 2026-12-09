@@ -9,3 +9,13 @@ android/.gradle/
 android/app/build/
 .vscode/
 
+
+*.jks
+keystore.properties
+
+
+*.jks
+keystore.properties
+
+
+android/.kotlin/

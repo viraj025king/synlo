@@ -578,8 +578,98 @@ fun SynloMobileApp() {
 
     var user by remember { mutableStateOf<UserProfile?>(null) }
     var friends by remember { mutableStateOf<List<FriendItem>>(emptyList()) }
+    val notifPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(user?.id, token) {
+        val uid = user?.id.orEmpty()
+        if (uid.isNotBlank() && token.isNotBlank()) {
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+            SynloNotificationService.start(context, uid, token)
+        }
+    }
     var unseen by remember { mutableStateOf<List<UnseenItem>>(emptyList()) }
     val preloadedChats = remember { mutableStateMapOf<String, List<ChatMessage>>() }
+    val locallyReadRooms = remember {
+        mutableStateMapOf<String, Long>().apply {
+            val raw = prefs.getString("read_rooms_json", "{}") ?: "{}"
+            runCatching {
+                val obj = JSONObject(raw)
+                obj.keys().forEach { k -> put(k, obj.optLong(k, 0L)) }
+            }
+        }
+    }
+    val lastReadMsgIds = remember {
+        mutableStateMapOf<String, String>().apply {
+            val raw = prefs.getString("read_msg_ids_json", "{}") ?: "{}"
+            runCatching {
+                val obj = JSONObject(raw)
+                obj.keys().forEach { k -> put(k, obj.optString(k, "")) }
+            }
+        }
+    }
+    fun markRoomReadPersisted(roomCode: String, lastMsgId: String? = null) {
+        val now = System.currentTimeMillis()
+        locallyReadRooms[roomCode] = now
+        val obj = JSONObject()
+        locallyReadRooms.forEach { (k, v) -> obj.put(k, v) }
+        val ed = prefs.edit().putString("read_rooms_json", obj.toString())
+        if (!lastMsgId.isNullOrBlank()) {
+            lastReadMsgIds[roomCode] = lastMsgId
+            val idObj = JSONObject()
+            lastReadMsgIds.forEach { (k, v) -> idObj.put(k, v) }
+            ed.putString("read_msg_ids_json", idObj.toString())
+        }
+        ed.apply()
+    }
+    val callManager = remember { SynloCallManager(context.applicationContext) }
+    var pendingCallRequest by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+    val callPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val audioOk = grants[android.Manifest.permission.RECORD_AUDIO] == true ||
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val req = pendingCallRequest
+        pendingCallRequest = null
+        if (audioOk && req != null) {
+            if (req.first == "__ACCEPT__") {
+                callManager.acceptIncomingCall()
+            } else {
+                callManager.startOutgoingCall(req.first, req.second, req.third)
+            }
+        } else if (!audioOk) {
+            android.widget.Toast.makeText(context, "Microphone permission is required for calls", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestCallStart(targetId: String, targetName: String, isVideo: Boolean) {
+        val needed = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
+        if (isVideo) needed.add(android.Manifest.permission.CAMERA)
+        val missing = needed.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            if (targetId == "__ACCEPT__") callManager.acceptIncomingCall()
+            else callManager.startOutgoingCall(targetId, targetName, isVideo)
+        } else {
+            pendingCallRequest = Triple(targetId, targetName, isVideo)
+            callPermLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    LaunchedEffect(user?.id) {
+        if (user?.id.isNullOrBlank()) return@LaunchedEffect
+        SynloLiveBus.callSignals.collect { sig ->
+            callManager.handleSignal(sig)
+        }
+    }
 
     var activeChat by remember { mutableStateOf<ActiveChatTarget?>(null) }
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
@@ -629,13 +719,45 @@ fun SynloMobileApp() {
         }
     }
 
+    LaunchedEffect(user?.id) {
+        if (user?.id.isNullOrBlank()) return@LaunchedEffect
+        SynloLiveBus.incomingDm.collect { alert ->
+            if (activeChat?.code != alert.roomCode) {
+                locallyReadRooms.remove(alert.roomCode)
+                val existing = preloadedChats[alert.roomCode].orEmpty()
+                val synthetic = ChatMessage(
+                    id = "push_${System.currentTimeMillis()}",
+                    roomCode = alert.roomCode,
+                    senderId = alert.senderId,
+                    senderName = alert.senderName,
+                    content = alert.preview,
+                    imageData = "",
+                    createdAt = java.time.Instant.now().toString(),
+                    deliveryState = DeliveryState.DELIVERED
+                )
+                preloadedChats[alert.roomCode] = existing + synthetic
+            }
+        }
+    }
+
     fun applyPreloadedDashboard(dash: PreloadedDashboard) {
         user = dash.user
         friends = dash.friends
         unseen = dash.unseen
+        val myInitId = dash.user.id
         dash.roomMessages.forEach { (code, msgs) ->
             if (msgs.isNotEmpty() || !preloadedChats.containsKey(code)) {
-                preloadedChats[code] = msgs
+                val savedLastId = lastReadMsgIds[code]
+                val lastIdx = if (!savedLastId.isNullOrBlank()) msgs.indexOfLast { it.id == savedLastId } else -1
+                preloadedChats[code] = when {
+                    lastIdx >= 0 -> msgs.mapIndexed { idx, m ->
+                        if (idx <= lastIdx && m.senderId != myInitId) m.copy(deliveryState = DeliveryState.SEEN) else m
+                    }
+                    locallyReadRooms.containsKey(code) -> msgs.map { m ->
+                        if (m.senderId != myInitId) m.copy(deliveryState = DeliveryState.SEEN) else m
+                    }
+                    else -> msgs
+                }
             }
         }
     }
@@ -659,7 +781,16 @@ fun SynloMobileApp() {
         onlineCount = 1
 
         // Instant zero-latency render from preloaded cache
-        val cached = preloadedChats[target.code].orEmpty()
+        markRoomReadPersisted(target.code, preloadedChats[target.code]?.lastOrNull()?.id)
+        val myOpenId = if (target.isAnon) anonId else user?.id.orEmpty()
+        val cached = preloadedChats[target.code].orEmpty().map { msg ->
+            if (msg.senderId != myOpenId && msg.deliveryState != DeliveryState.SEEN) {
+                msg.copy(deliveryState = DeliveryState.SEEN)
+            } else {
+                msg
+            }
+        }
+        preloadedChats[target.code] = cached
         messages = cached
 
         val myCurrentId = if (target.isAnon) anonId else user?.id.orEmpty()
@@ -673,7 +804,7 @@ fun SynloMobileApp() {
                     }
                     val merged = fresh.map { serverMsg ->
                         val existing = messages.find { it.id == serverMsg.id }
-                        if (existing?.deliveryState == DeliveryState.SEEN) {
+                        if (serverMsg.senderId != myCurrentId || existing?.deliveryState == DeliveryState.SEEN) {
                             serverMsg.copy(deliveryState = DeliveryState.SEEN)
                         } else {
                             serverMsg
@@ -681,6 +812,7 @@ fun SynloMobileApp() {
                     } + optimisticPending
                     messages = merged
                     preloadedChats[target.code] = merged
+                    markRoomReadPersisted(target.code, merged.lastOrNull()?.id)
                 }
             } catch (_: Exception) {
             }
@@ -702,6 +834,7 @@ fun SynloMobileApp() {
                     if (activeChat?.code == target.code) {
                         val isMine = incoming.senderId == myCurrentId
                         val resolvedState = when {
+                            !isMine -> DeliveryState.SEEN
                             incoming.deliveryState == DeliveryState.SEEN -> DeliveryState.SEEN
                             isMine && onlineCount > 1 -> DeliveryState.SEEN
                             else -> DeliveryState.DELIVERED
@@ -817,6 +950,7 @@ fun SynloMobileApp() {
                 delay(90)
             } catch (_: Exception) {
                 token = ""
+                        SynloNotificationService.stop(context)
                 prefs.edit().remove("token").apply()
             }
         } else {
@@ -835,7 +969,18 @@ fun SynloMobileApp() {
                 unseen = dash.unseen
                 dash.roomMessages.forEach { (code, msgs) ->
                     if (activeChat?.code != code) {
-                        preloadedChats[code] = msgs
+                        val myDashId = user?.id.orEmpty()
+                        val savedLastId = lastReadMsgIds[code]
+                        val lastIdx = if (!savedLastId.isNullOrBlank()) msgs.indexOfLast { it.id == savedLastId } else -1
+                        preloadedChats[code] = when {
+                            lastIdx >= 0 -> msgs.mapIndexed { idx, m ->
+                                if (idx <= lastIdx && m.senderId != myDashId) m.copy(deliveryState = DeliveryState.SEEN) else m
+                            }
+                            locallyReadRooms.containsKey(code) -> msgs.map { m ->
+                                if (m.senderId != myDashId) m.copy(deliveryState = DeliveryState.SEEN) else m
+                            }
+                            else -> msgs
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -882,6 +1027,7 @@ fun SynloMobileApp() {
                                 wsRef?.close(1000, "back")
                                 wsRef = null
                                 activeChat = null
+                                    CurrentForegroundRoom.activeRoomCode = null
                             }
                             ChatScreen(
                                 target = currentTarget,
@@ -922,6 +1068,7 @@ fun SynloMobileApp() {
                                     wsRef?.close(1000, "back")
                                     wsRef = null
                                     activeChat = null
+                                    CurrentForegroundRoom.activeRoomCode = null
                                 },
                                 onSend = { text, imageData ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -950,6 +1097,11 @@ fun SynloMobileApp() {
                                         .put("client_nonce", nonce)
                                     wsRef?.send(payload.toString())
                                 },
+                                onStartCall = { isVideo ->
+                                    val peerId = activeChat?.senderId.orEmpty()
+                                    val peerTitle = activeChat?.title ?: "Friend"
+                                    if (peerId.isNotBlank()) requestCallStart(peerId, peerTitle, isVideo)
+                                },
                                 onUnseenAction = { action ->
                                     val target = activeChat ?: return@ChatScreen
                                     val senderId = target.senderId ?: return@ChatScreen
@@ -967,6 +1119,7 @@ fun SynloMobileApp() {
                                                 wsRef?.close(1000, action)
                                                 wsRef = null
                                                 activeChat = null
+                                    CurrentForegroundRoom.activeRoomCode = null
                                                 statusMessage = if (action == "block") "User blocked" else "Request ignored"
                                             }
                                         } catch (_: Exception) {
@@ -1183,6 +1336,7 @@ fun SynloMobileApp() {
                                             wsRef?.close(1000, "account_deleted")
                                             wsRef = null
                                             activeChat = null
+                                    CurrentForegroundRoom.activeRoomCode = null
                                             token = ""
                                             user = null
                                             friends = emptyList()
@@ -2561,15 +2715,51 @@ private fun InboxScreen(
                 }
             }
 
+            val unreadCountByRoom = filteredFriends.associate { friend ->
+                val msgs = preloadedChats[friend.dmRoomCode].orEmpty()
+                val count = msgs.count { m ->
+                    m.senderId != user.id && !m.deletedForAll && m.deliveryState != DeliveryState.SEEN
+                }
+                friend.dmRoomCode to count
+            }
+            val unreadChatsTotal = unreadCountByRoom.values.count { it > 0 }
+            val sortedFriends = filteredFriends.sortedWith(
+                compareByDescending<FriendItem> { (unreadCountByRoom[it.dmRoomCode] ?: 0) > 0 }
+                    .thenByDescending { preloadedChats[it.dmRoomCode]?.lastOrNull()?.createdAt.orEmpty() }
+            )
+
             item {
-                Text(
-                    text = "DIRECT CHANNELS (${filteredFriends.size})",
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 4.dp)
-                )
+                ) {
+                    Text(
+                        text = "DIRECT CHANNELS (${sortedFriends.size})",
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                    if (unreadChatsTotal > 0) {
+                        Surface(
+                            color = CyanNeon.copy(alpha = 0.18f),
+                            shape = CircleShape,
+                            modifier = Modifier.border(1.dp, CyanNeon.copy(alpha = 0.45f), CircleShape)
+                        ) {
+                            Text(
+                                text = "$unreadChatsTotal UNREAD",
+                                color = CyanNeon,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
             }
 
             if (filteredFriends.isEmpty()) {
@@ -2603,20 +2793,27 @@ private fun InboxScreen(
                     }
                 }
             } else {
-                items(filteredFriends, key = { it.friendId }) { f ->
+                items(sortedFriends, key = { it.friendId }) { f ->
+                    val unreadMsgsCount = unreadCountByRoom[f.dmRoomCode] ?: 0
+                    val hasUnread = unreadMsgsCount > 0
                     val lastCachedMsg = preloadedChats[f.dmRoomCode]?.lastOrNull()
                     val previewSubtitle = when {
                         lastCachedMsg == null -> "@${f.username}"
+                        lastCachedMsg.deletedForAll -> "This message was deleted"
                         lastCachedMsg.content.isNotBlank() -> lastCachedMsg.content
                         lastCachedMsg.imageData.isNotBlank() -> "Photo"
                         else -> "@${f.username}"
                     }
                     Surface(
-                        color = BgCard,
+                        color = if (hasUnread) BgElevated else BgCard,
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, LightCatcherBorder, RoundedCornerShape(18.dp))
+                            .border(
+                                1.dp,
+                                if (hasUnread) SolidColor(BorderGlow) else LightCatcherBorder,
+                                RoundedCornerShape(18.dp)
+                            )
                             .clip(RoundedCornerShape(18.dp))
                             .bouncyClick { onOpenFriend(f) }
                     ) {
@@ -2658,27 +2855,49 @@ private fun InboxScreen(
                                     }
                                     Text(
                                         text = previewSubtitle,
-                                        color = TextMuted,
+                                        color = if (hasUnread) TextPrimary else TextMuted,
+                                        fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal,
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            Surface(
-                                color = IndigoCore.copy(alpha = 0.22f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.border(1.dp, IndigoCore.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "Open",
-                                    color = Color(0xFFA5B4FC),
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                if (hasUnread) {
+                                    Surface(
+                                        color = CyanNeon,
+                                        shape = CircleShape
+                                    ) {
+                                        Text(
+                                            text = if (unreadMsgsCount > 99) "99+" else unreadMsgsCount.toString(),
+                                            color = Color(0xFF041019),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = IndigoCore.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.border(1.dp, IndigoCore.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                ) {
+                                    Text(
+                                        text = "Open",
+                                        color = Color(0xFFA5B4FC),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -2762,6 +2981,7 @@ private fun ChatScreen(
     onDeleteMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onSend: (String, String) -> Unit,
+    onStartCall: (Boolean) -> Unit = {},
     onUnseenAction: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -2791,9 +3011,15 @@ private fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty() && isAtBottom) {
-            listState.animateScrollToItem(messages.size - 1)
+    var initialScrollDone by remember(target.code) { mutableStateOf(false) }
+    LaunchedEffect(target.code, messages.size) {
+        if (messages.isNotEmpty()) {
+            if (!initialScrollDone) {
+                listState.scrollToItem(messages.size - 1)
+                initialScrollDone = true
+            } else if (isAtBottom) {
+                listState.animateScrollToItem(messages.size - 1)
+            }
         }
     }
 
@@ -3120,6 +3346,37 @@ private fun ChatScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+                    if (!target.isAnon && !target.isUnseen && !target.senderId.isNullOrBlank()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = BgElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
+                                    .bouncyClick { onStartCall(false) }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = "\uD83D\uDCDE", fontSize = 15.sp)
+                                }
+                            }
+                            Surface(
+                                color = IndigoCore.copy(alpha = 0.25f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .border(1.dp, IndigoCore.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                    .bouncyClick { onStartCall(true) }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = "\uD83C\uDFA5", fontSize = 15.sp)
+                                }
+                            }
                         }
                     }
                     if (target.isAnon) {
@@ -3527,5 +3784,216 @@ private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     } catch (_: Exception) {
         null
+    }
+}
+
+
+@Composable
+private fun SynloCallOverlay(
+    callManager: SynloCallManager,
+    onAcceptWithPermissions: () -> Unit
+) {
+    if (callManager.phase == CallPhase.IDLE) return
+
+    var elapsedSec by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(callManager.phase, callManager.connectedAtMillis) {
+        while (callManager.phase == CallPhase.CONNECTED && callManager.connectedAtMillis > 0L) {
+            elapsedSec = (System.currentTimeMillis() - callManager.connectedAtMillis) / 1000L
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
+
+    val mins = elapsedSec / 60L
+    val secs = elapsedSec % 60L
+    val timerText = String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+
+    Surface(
+        color = Color(0xF5070B14),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            // Remote full-screen video when active
+            val remoteTrack = callManager.remoteVideoTrack
+            if (callManager.isVideoCall && callManager.phase == CallPhase.CONNECTED && remoteTrack != null) {
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { ctx ->
+                        org.webrtc.SurfaceViewRenderer(ctx).apply {
+                            init(callManager.eglBase.eglBaseContext, null)
+                            setEnableHardwareScaler(true)
+                            remoteTrack.addSink(this)
+                        }
+                    },
+                    onRelease = { view ->
+                        runCatching { remoteTrack.removeSink(view) }
+                        runCatching { view.release() }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Local PiP self-preview in top-right during video call
+            val localTrack = callManager.localVideoTrack
+            if (callManager.isVideoCall && callManager.phase == CallPhase.CONNECTED && localTrack != null && !callManager.isCameraOff) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(width = 108.dp, height = 152.dp)
+                        .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
+                ) {
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { ctx ->
+                            org.webrtc.SurfaceViewRenderer(ctx).apply {
+                                init(callManager.eglBase.eglBaseContext, null)
+                                setMirror(true)
+                                setZOrderMediaOverlay(true)
+                                setEnableHardwareScaler(true)
+                                localTrack.addSink(this)
+                            }
+                        },
+                        onRelease = { view ->
+                            runCatching { localTrack.removeSink(view) }
+                            runCatching { view.release() }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        color = CyanNeon.copy(alpha = 0.16f),
+                        shape = CircleShape,
+                        modifier = Modifier.border(1.dp, CyanNeon.copy(alpha = 0.45f), CircleShape)
+                    ) {
+                        Text(
+                            text = if (callManager.isVideoCall) "SYNLO VIDEO CALL" else "SYNLO VOICE CALL",
+                            color = CyanNeon,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(22.dp))
+                    if (!callManager.isVideoCall || callManager.phase != CallPhase.CONNECTED) {
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(avatarBrushFor(callManager.peerName)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = callManager.peerName.firstOrNull()?.uppercase() ?: "S",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 34.sp
+                            )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                    }
+                    Text(
+                        text = callManager.peerName.ifBlank { "Friend" },
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = when (callManager.phase) {
+                            CallPhase.OUTGOING_RINGING -> "Ringing..."
+                            CallPhase.INCOMING_RINGING -> if (callManager.isVideoCall) "Incoming video call..." else "Incoming voice call..."
+                            CallPhase.CONNECTED -> timerText
+                            CallPhase.IDLE -> ""
+                        },
+                        color = TextSecondary,
+                        fontSize = 14.sp
+                    )
+                }
+
+                if (callManager.phase == CallPhase.INCOMING_RINGING) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 24.dp)
+                    ) {
+                        Button(
+                            onClick = { callManager.rejectOrEndCall() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = Color.White),
+                            modifier = Modifier.height(56.dp)
+                        ) {
+                            Text("Decline", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 14.dp))
+                        }
+                        Button(
+                            onClick = onAcceptWithPermissions,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color(0xFF041019)),
+                            modifier = Modifier.height(56.dp)
+                        ) {
+                            Text("Accept", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        modifier = Modifier.padding(bottom = 16.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { callManager.toggleMute() },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (callManager.isMuted) CyanNeon.copy(alpha = 0.22f) else BgCard,
+                                    contentColor = TextPrimary
+                                )
+                            ) {
+                                Text(if (callManager.isMuted) "Unmute" else "Mute", fontSize = 13.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { callManager.toggleSpeaker() },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (callManager.isSpeakerOn) CyanNeon.copy(alpha = 0.22f) else BgCard,
+                                    contentColor = TextPrimary
+                                )
+                            ) {
+                                Text(if (callManager.isSpeakerOn) "Speaker On" else "Speaker", fontSize = 13.sp)
+                            }
+                            if (callManager.isVideoCall) {
+                                OutlinedButton(
+                                    onClick = { callManager.switchCamera() },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = BgCard, contentColor = TextPrimary)
+                                ) {
+                                    Text("Flip Cam", fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = { callManager.rejectOrEndCall() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = Color.White),
+                            modifier = Modifier.height(54.dp)
+                        ) {
+                            Text("End Call", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 24.dp))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
