@@ -1029,7 +1029,8 @@ import time
 def _generate_unique_uid(conn) -> str:
     for _ in range(40):
         cand = str(10000000 + secrets.randbelow(89999999))
-        if not conn.execute("SELECT 1 FROM users WHERE uid = ?", (cand,)).fetchone():
+        conn.execute("SELECT 1 FROM users WHERE uid = ?", (cand,))
+        if not conn.cur.fetchone():
             return cand
     return str(10000000 + (int(time.time() * 1000) % 89999999))
 
@@ -1040,12 +1041,13 @@ def _normalize_username(raw: str) -> str:
 
 
 def get_user_public_profile(user_id: str) -> dict:
-    conn = get_conn()
+    conn = _DB()
     try:
-        row = conn.execute(
+        conn.execute(
             "SELECT id, username, uid, COALESCE(bio, '') AS bio, email, phone FROM users WHERE id = ?",
             (user_id,),
-        ).fetchone()
+        )
+        row = conn.cur.fetchone()
         if not row:
             return {}
         uid_val = row["uid"]
@@ -1065,9 +1067,10 @@ def get_user_public_profile(user_id: str) -> dict:
 
 
 def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
-    conn = get_conn()
+    conn = _DB()
     try:
-        row = conn.execute("SELECT id, username, uid, COALESCE(bio, '') AS bio FROM users WHERE id = ?", (user_id,)).fetchone()
+        conn.execute("SELECT id, username, uid, COALESCE(bio, '') AS bio FROM users WHERE id = ?", (user_id,))
+        row = conn.cur.fetchone()
         if not row:
             return None, "Account not found"
         target_username = row["username"]
@@ -1075,10 +1078,11 @@ def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
             norm = _normalize_username(new_username)
             if len(norm) < 3:
                 return None, "Username must be at least 3 characters (a-z, 0-9, _, .)"
-            taken = conn.execute(
+            conn.execute(
                 "SELECT id FROM users WHERE LOWER(username) = ? AND id != ?",
                 (norm, user_id),
-            ).fetchone()
+            )
+            taken = conn.cur.fetchone()
             if taken:
                 return None, f"@{norm} is already taken"
             target_username = norm
@@ -1102,7 +1106,6 @@ def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
         }, None
     finally:
         conn.close()
-
 
 
 def broadcast_v110_update_notice(target_user_id: str | None = None):
