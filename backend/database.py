@@ -325,6 +325,8 @@ def init_db():
     if USE_PG:
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uid TEXT")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for_all INTEGER DEFAULT 0")
     else:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "uid" not in cols:
@@ -993,7 +995,7 @@ def save_message(room_code: str, sender_id: str, sender_name: str, content: str 
     return dict(row)
 
 
-def get_messages(room_code: str, limit: int = 200):
+def get_messages(room_code: str, limit: int = 200, viewer_id: str = ""):
     conn = _DB()
     conn.execute(
         """
@@ -1005,7 +1007,61 @@ def get_messages(room_code: str, limit: int = 200):
     )
     rows = conn.cur.fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    vid = (viewer_id or "").strip()
+    result = []
+    for r in rows:
+        item = dict(r)
+        deleted_for_list = [x.strip() for x in (item.get("deleted_for") or "").split(",") if x.strip()]
+        if vid and vid in deleted_for_list:
+            continue
+        if item.get("deleted_for_all"):
+            item["content"] = ""
+            item["image_data"] = ""
+        result.append(item)
+    return result
+
+
+def delete_message_for_user(message_id: str, actor_id: str, mode: str = "me"):
+    mid_raw = str(message_id or "").strip()
+    aid = str(actor_id or "").strip()
+    if not mid_raw or not aid or mid_raw.startswith("local_"):
+        return None, "Invalid message"
+    try:
+        mid_int = int(mid_raw)
+    except ValueError:
+        return None, "Invalid message ID"
+
+    conn = _DB()
+    try:
+        conn.execute("SELECT * FROM messages WHERE id = ?", (mid_int,))
+        row = conn.cur.fetchone()
+        if not row:
+            return None, "Message not found"
+        msg = dict(row)
+        room_code = msg["room_code"]
+
+        if mode == "all":
+            if str(msg.get("sender_id") or "") != aid:
+                return None, "You can only delete your own messages for everyone"
+            conn.execute(
+                "UPDATE messages SET content = '', image_data = '', deleted_for_all = 1 WHERE id = ?",
+                (mid_int,),
+            )
+            conn.commit()
+            return {"id": str(mid_int), "room_code": room_code, "mode": "all"}, None
+        else:
+            existing = [x.strip() for x in (msg.get("deleted_for") or "").split(",") if x.strip()]
+            if aid not in existing:
+                existing.append(aid)
+            updated_csv = ",".join(existing)
+            conn.execute(
+                "UPDATE messages SET deleted_for = ? WHERE id = ?",
+                (updated_csv, mid_int),
+            )
+            conn.commit()
+            return {"id": str(mid_int), "room_code": room_code, "mode": "me"}, None
+    finally:
+        conn.close()
 
 
 def reset_all_accounts():

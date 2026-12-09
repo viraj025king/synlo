@@ -239,10 +239,53 @@ def unseen_action(req: UnseenActionRequest, authorization: Optional[str] = Heade
     }
 
 
+class DeleteMessageRequest(BaseModel):
+    mode: str = "me"
+    actor_id: str = ""
+
+
 @app.get("/api/chats/{room_code}/messages")
-def chat_history(room_code: str):
+def chat_history(room_code: str, authorization: str = Header(default=""), viewer_id: str = ""):
     code = room_code.strip().upper()
-    return {"messages": db.get_messages(code)}
+    resolved_viewer = (viewer_id or "").strip()
+    if authorization.startswith("Bearer "):
+        tok = authorization.removeprefix("Bearer ").strip()
+        u = db.get_user_by_token(tok)
+        if u:
+            resolved_viewer = u["id"]
+    return {"messages": db.get_messages(code, viewer_id=resolved_viewer)}
+
+
+@app.post("/api/messages/{message_id}/delete")
+async def delete_message_endpoint(
+    message_id: str,
+    req: DeleteMessageRequest,
+    authorization: str = Header(default=""),
+):
+    actor = (req.actor_id or "").strip()
+    if authorization.startswith("Bearer "):
+        tok = authorization.removeprefix("Bearer ").strip()
+        u = db.get_user_by_token(tok)
+        if u:
+            actor = u["id"]
+    if not actor:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    mode = "all" if (req.mode or "").strip().lower() == "all" else "me"
+    res, err = db.delete_message_for_user(message_id, actor, mode=mode)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+
+    if mode == "all" and res:
+        await manager.broadcast(
+            res["room_code"],
+            {
+                "type": "message_deleted",
+                "message_id": str(res["id"]),
+                "room_code": res["room_code"],
+            },
+        )
+    return {"ok": True, "result": res}
 
 
 @app.post("/api/anon-room")
