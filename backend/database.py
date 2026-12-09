@@ -322,6 +322,22 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT UNIQUE")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_verified INTEGER DEFAULT 1")
         conn.execute("ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS purpose TEXT DEFAULT 'account_auth'")
+    if USE_PG:
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uid TEXT")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT ''")
+    else:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "uid" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN uid TEXT")
+        if "bio" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''")
+    # Backfill missing 8-digit UIDs for existing accounts
+    import random
+    missing_uid_rows = conn.execute("SELECT id FROM users WHERE uid IS NULL OR uid = ''").fetchall()
+    for r in missing_uid_rows:
+        candidate = str(random.randint(10000001, 99999999))
+        conn.execute("UPDATE users SET uid = ? WHERE id = ?", (candidate, r["id"]))
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uid ON users(uid)")
         conn.execute("ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS otp_code_hash TEXT")
     conn.commit()
     conn.close()
