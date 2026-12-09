@@ -1,5 +1,9 @@
 package com.synlo.app
 
+import androidx.compose.foundation.combinedClickable
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -250,7 +254,8 @@ private fun RichMessageText(
     textColor: Color = Color.White,
     linkColor: Color = CyanNeon,
     fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
-    lineHeight: androidx.compose.ui.unit.TextUnit = 19.sp
+    lineHeight: androidx.compose.ui.unit.TextUnit = 19.sp,
+    onLongPress: (() -> Unit)? = null
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val normalized = remember(rawText) {
@@ -358,14 +363,23 @@ private fun RichMessageText(
         }
     }
 
-    androidx.compose.foundation.text.ClickableText(
+    var textLayoutResult by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    Text(
         text = annotated,
         style = TextStyle(color = textColor, fontSize = fontSize, lineHeight = lineHeight),
-        onClick = { offset ->
-            annotated.getStringAnnotations(tag = "URL", start = offset, end = offset)
-                .firstOrNull()?.let { span ->
-                    runCatching { uriHandler.openUri(span.item) }
+        onTextLayout = { textLayoutResult = it },
+        modifier = Modifier.pointerInput(annotated, onLongPress) {
+            detectTapGestures(
+                onLongPress = { onLongPress?.invoke() },
+                onTap = { tapOffset ->
+                    val layout = textLayoutResult ?: return@detectTapGestures
+                    val offset = layout.getOffsetForPosition(tapOffset)
+                    annotated.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                        .firstOrNull()?.let { span ->
+                            runCatching { uriHandler.openUri(span.item) }
+                        }
                 }
+            )
         }
     )
 }
@@ -745,6 +759,19 @@ fun SynloMobileApp() {
                         preloadedChats[target.code] = markedSeen
                     }
                 },
+                onMessageDeleted = { deletedId ->
+                    if (activeChat?.code == target.code) {
+                        val updated = messages.map { m ->
+                            if (m.id == deletedId) {
+                                m.copy(content = "", imageData = "", deletedForAll = true)
+                            } else {
+                                m
+                            }
+                        }
+                        messages = updated
+                        preloadedChats[target.code] = updated
+                    }
+                },
                 onClosed = { }
             )
             socketHolder = ws
@@ -862,6 +889,34 @@ fun SynloMobileApp() {
                                 onlineCount = onlineCount,
                                 unseenBusy = unseenBusy,
                                 onToast = { statusMessage = it },
+                                onDeleteMessage = { msg, mode ->
+                                    val updated = if (mode == "all") {
+                                        messages.map { item ->
+                                            if (item.id == msg.id) {
+                                                item.copy(content = "", imageData = "", deletedForAll = true)
+                                            } else {
+                                                item
+                                            }
+                                        }
+                                    } else {
+                                        messages.filterNot { it.id == msg.id }
+                                    }
+                                    messages = updated
+                                    preloadedChats[currentTarget.code] = updated
+                                    if (!msg.id.startsWith("local_")) {
+                                        scope.launch {
+                                            val ok = SynloApi.deleteMessage(
+                                                messageId = msg.id,
+                                                mode = mode,
+                                                token = if (currentTarget.isAnon) "" else token,
+                                                actorId = myId
+                                            )
+                                            if (!ok) {
+                                                statusMessage = "Could not delete message on server"
+                                            }
+                                        }
+                                    }
+                                },
                                 onBack = {
                                     wsRef?.close(1000, "back")
                                     wsRef = null
@@ -2694,6 +2749,7 @@ private fun InboxScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatScreen(
     target: ActiveChatTarget,
@@ -2702,6 +2758,7 @@ private fun ChatScreen(
     onlineCount: Int,
     unseenBusy: Boolean,
     onToast: (String) -> Unit,
+    onDeleteMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onSend: (String, String) -> Unit,
     onUnseenAction: (String) -> Unit
@@ -2712,6 +2769,8 @@ private fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     var pendingImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewImageBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var selectedMessageForDelete by remember { mutableStateOf<ChatMessage?>(null) }
+    val haptics = LocalHapticFeedback.current
 
     val pulseTransition = rememberInfiniteTransition(label = "livePresence")
     val liveDotAlpha by pulseTransition.animateFloat(
@@ -2760,6 +2819,68 @@ private fun ChatScreen(
                 }
             }
         }
+    }
+
+
+    val msgToDelete = selectedMessageForDelete
+    if (msgToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { selectedMessageForDelete = null },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextMuted,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Delete message?",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (msgToDelete.senderId == myId && !msgToDelete.deletedForAll)
+                            "Choose whether to remove this message just for you or for everyone in the chat."
+                        else
+                            "This will remove the message from your device.",
+                        color = TextMuted,
+                        fontSize = 13.sp
+                    )
+                    if (msgToDelete.senderId == myId && !msgToDelete.deletedForAll) {
+                        Button(
+                            onClick = {
+                                onDeleteMessage(msgToDelete, "all")
+                                selectedMessageForDelete = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = DangerSoft, contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Delete for everyone", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDeleteMessage(msgToDelete, "me")
+                            selectedMessageForDelete = null
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextPrimary),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Delete for me", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { selectedMessageForDelete = null }) {
+                    Text("Cancel", color = CyanNeon, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
     }
 
     if (previewImageBitmap != null) {
@@ -3142,13 +3263,23 @@ private fun ChatScreen(
                                 .widthIn(max = 285.dp)
                                 .clip(bubbleShape)
                                 .background(
-                                    if (isSent) Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1)))
+                                    if (m.deletedForAll) SolidColor(BgCard)
+                                    else if (isSent) Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1)))
                                     else SolidColor(BgElevated)
                                 )
                                 .border(
                                     1.dp,
-                                    if (isSent) SolidColor(Color.White.copy(alpha = 0.2f)) else LightCatcherBorder,
+                                    if (m.deletedForAll) SolidColor(BorderGlass)
+                                    else if (isSent) SolidColor(Color.White.copy(alpha = 0.2f))
+                                    else LightCatcherBorder,
                                     bubbleShape
+                                )
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectedMessageForDelete = m
+                                    }
                                 )
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
@@ -3162,22 +3293,46 @@ private fun ChatScreen(
                                     )
                                     Spacer(Modifier.height(2.dp))
                                 }
-                                val bmp = remember(m.imageData) { decodeDataUrlBitmap(m.imageData) }
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "Photo",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(190.dp)
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .bouncyClick { previewImageBitmap = bmp }
+                                if (m.deletedForAll) {
+                                    Text(
+                                        text = "This message was deleted",
+                                        color = TextMuted,
+                                        fontSize = 13.sp,
+                                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
                                     )
-                                    if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
-                                }
-                                if (m.content.isNotBlank()) {
-                                    RichMessageText(rawText = m.content, textColor = Color.White, fontSize = 14.sp, lineHeight = 19.sp)
+                                } else {
+                                    val bmp = remember(m.imageData) { decodeDataUrlBitmap(m.imageData) }
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(190.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .combinedClickable(
+                                                    onClick = { previewImageBitmap = bmp },
+                                                    onLongClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        selectedMessageForDelete = m
+                                                    }
+                                                )
+                                        )
+                                        if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
+                                    }
+                                    if (m.content.isNotBlank()) {
+                                        RichMessageText(
+                                            rawText = m.content,
+                                            textColor = Color.White,
+                                            fontSize = 14.sp,
+                                            lineHeight = 19.sp,
+                                            onLongPress = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                selectedMessageForDelete = m
+                                            }
+                                        )
+                                    }
                                 }
                                 if (timeLabel.isNotEmpty() || isSent) {
                                     Row(

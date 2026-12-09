@@ -69,7 +69,8 @@ data class ChatMessage(
     val imageData: String,
     val createdAt: String,
     val deliveryState: DeliveryState = DeliveryState.DELIVERED,
-    val clientNonce: String = ""
+    val clientNonce: String = "",
+    val deletedForAll: Boolean = false
 )
 
 data class ActiveChatTarget(
@@ -222,7 +223,7 @@ object SynloApi {
         val preloadedPairs = roomCodes.map { code ->
             async(Dispatchers.IO) {
                 val msgs = try {
-                    fetchMessages(code)
+                    fetchMessages(code, token = token, viewerId = user.id)
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -333,15 +334,45 @@ object SynloApi {
         }
     }
 
-    suspend fun fetchMessages(roomCode: String): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("$BASE_URL/api/chats/$roomCode/messages")
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
+    suspend fun fetchMessages(
+        roomCode: String,
+        token: String = "",
+        viewerId: String = ""
+    ): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val encodedViewer = java.net.URLEncoder.encode(viewerId, "UTF-8")
+        val url = if (viewerId.isNotBlank()) {
+            "$BASE_URL/api/chats/$roomCode/messages?viewer_id=$encodedViewer"
+        } else {
+            "$BASE_URL/api/chats/$roomCode/messages"
+        }
+        val builder = Request.Builder().url(url).get()
+        if (token.isNotBlank()) {
+            builder.addHeader("Authorization", "Bearer $token")
+        }
+        client.newCall(builder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             val obj = JSONObject(raw)
             parseMessages(obj.optJSONArray("messages"))
+        }
+    }
+
+    suspend fun deleteMessage(
+        messageId: String,
+        mode: String,
+        token: String = "",
+        actorId: String = ""
+    ): Boolean = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("mode", mode)
+            .put("actor_id", actorId)
+        val builder = Request.Builder()
+            .url("$BASE_URL/api/messages/$messageId/delete")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+        if (token.isNotBlank()) {
+            builder.addHeader("Authorization", "Bearer $token")
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            resp.isSuccessful
         }
     }
 
@@ -352,6 +383,7 @@ object SynloApi {
         onMessage: (ChatMessage) -> Unit,
         onPresence: (Int) -> Unit,
         onSeenReceipt: (String) -> Unit,
+        onMessageDeleted: (String) -> Unit = {},
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder().url("$WS_BASE_URL/ws/$roomCode?$query").build()
@@ -371,6 +403,10 @@ object SynloApi {
                     "read", "seen" -> {
                         val readerId = obj.optString("reader_id", obj.optString("user_id", ""))
                         onSeenReceipt(readerId)
+                    }
+                    "message_deleted" -> {
+                        val deletedId = obj.optString("message_id", "")
+                        if (deletedId.isNotEmpty()) onMessageDeleted(deletedId)
                     }
                 }
             }
@@ -442,7 +478,8 @@ object SynloApi {
             imageData = m.optString("image_data", ""),
             createdAt = m.optString("created_at", ""),
             deliveryState = if (isSeenFlag) DeliveryState.SEEN else DeliveryState.DELIVERED,
-            clientNonce = m.optString("client_nonce", "")
+            clientNonce = m.optString("client_nonce", ""),
+            deletedForAll = m.optInt("deleted_for_all", 0) == 1 || m.optBoolean("deleted_for_all", false)
         )
     }
 
