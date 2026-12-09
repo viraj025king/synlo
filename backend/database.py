@@ -1094,6 +1094,9 @@ def broadcast_v110_update_notice():
     try:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sys_id = "synlo_official_system"
+        if USE_PG:
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uid TEXT")
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT ''")
         existing_sys = conn.execute("SELECT id FROM users WHERE id = ?", (sys_id,)).fetchone()
         if not existing_sys:
             conn.execute(
@@ -1121,19 +1124,19 @@ def broadcast_v110_update_notice():
                 (dm_code, "synlo", sys_id, now_iso),
             )
             conn.execute(
-                """INSERT INTO unseen_requests (user_id, sender_id, dm_room_code, status, updated_at)
+                """INSERT INTO unseen_requests (recipient_id, sender_id, dm_room_code, status, updated_at)
                    VALUES (?, ?, ?, 'pending', ?)
-                   ON CONFLICT(user_id, sender_id) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at""",
+                   ON CONFLICT(recipient_id, sender_id) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at""",
                 (u["id"], sys_id, dm_code, now_iso),
             )
-            msg_id = f"upd110_{u['id'][:12]}"
             conn.execute(
-                """INSERT OR IGNORE INTO messages (id, room_code, sender_id, sender_name, content, image_data, created_at)
-                   VALUES (?, ?, ?, ?, ?, '', ?)""",
-                (msg_id, dm_code, sys_id, "synlo", notice_text, now_iso),
+                """INSERT INTO messages (room_code, sender_id, sender_name, content, image_data, created_at)
+                   VALUES (?, ?, ?, ?, '', ?)""",
+                (dm_code, sys_id, "synlo", notice_text, now_iso),
             )
         conn.commit()
+        print(f"Broadcasted v1.1.0 notice to {len(users)} users")
     except Exception as exc:
-        print("Update broadcast skipped:", exc)
+        print("Update broadcast error:", exc)
     finally:
         conn.close()

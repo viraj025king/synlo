@@ -4,6 +4,7 @@ import secrets
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from fastapi.responses import JSONResponse
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -16,6 +17,12 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR.parent / "web"
 
 app = FastAPI(title="Synlo", version="4.6.0")
+
+@app.exception_handler(Exception)
+async def unhandled_json_exception_handler(request, exc):
+    print("UNHANDLED API ERROR:", repr(exc))
+    return JSONResponse(status_code=500, content={"detail": f"Server error: {str(exc)}"})
+
 
 app.add_middleware(
     CORSMiddleware,
