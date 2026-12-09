@@ -1110,7 +1110,8 @@ def broadcast_v110_update_notice(target_user_id: str | None = None):
     try:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sys_id = "synlo_official_system"
-        existing_sys = conn.execute("SELECT id FROM users WHERE id = ?", (sys_id,)).fetchone()
+        conn.execute("SELECT id FROM users WHERE id = ?", (sys_id,))
+        existing_sys = conn.cur.fetchone()
         if not existing_sys:
             conn.execute(
                 """INSERT INTO users (id, username, email, phone, display_name, password_hash, is_verified, created_at, uid, bio)
@@ -1118,9 +1119,10 @@ def broadcast_v110_update_notice(target_user_id: str | None = None):
                 (sys_id, "synlo", "team@synlo.app", None, "synlo", "SYSTEM_LOCKED", now_iso, "10000000", "Official Synlo Updates"),
             )
         if target_user_id and target_user_id != sys_id:
-            users = conn.execute("SELECT id, username FROM users WHERE id = ?", (target_user_id,)).fetchall()
+            conn.execute("SELECT id, username FROM users WHERE id = ?", (target_user_id,))
         else:
-            users = conn.execute("SELECT id, username FROM users WHERE id != ?", (sys_id,)).fetchall()
+            conn.execute("SELECT id, username FROM users WHERE id != ?", (sys_id,))
+        users = conn.cur.fetchall()
         notice_text = (
             "Synlo v1.1.0 is live! Update now for local IST timestamps, keyboard input fix, "
             "multi-image gallery picker, pinch-to-zoom & Save to Gallery, unique editable @username + UID search, "
@@ -1128,7 +1130,7 @@ def broadcast_v110_update_notice(target_user_id: str | None = None):
         )
         for u in users:
             pair = sorted([sys_id, u["id"]])
-            dm_code = f"DM_{pair[0][:8]}_{pair[1][:8]}".upper()
+            dm_code = f"DM-{pair[0][:4]}{pair[1][:4]}".upper()
             conn.execute(
                 "INSERT OR IGNORE INTO rooms (code, name, is_anonymous, created_by, created_at) VALUES (?, ?, 0, ?, ?)",
                 (dm_code, "synlo", sys_id, now_iso),
@@ -1141,10 +1143,11 @@ def broadcast_v110_update_notice(target_user_id: str | None = None):
                 "INSERT OR IGNORE INTO friends (user_id, friend_user_id, dm_room_code, created_at) VALUES (?, ?, ?, ?)",
                 (sys_id, u["id"], dm_code, now_iso),
             )
-            already = conn.execute(
+            conn.execute(
                 "SELECT 1 FROM messages WHERE room_code = ? AND sender_id = ? AND content LIKE ?",
                 (dm_code, sys_id, "Synlo v1.1.0 is live!%"),
-            ).fetchone()
+            )
+            already = conn.cur.fetchone()
             if not already:
                 conn.execute(
                     """INSERT INTO messages (room_code, sender_id, sender_name, content, image_data, created_at)

@@ -172,8 +172,13 @@ def login(req: LoginRequest):
 
 
 @app.get("/api/auth/me")
-def me(authorization: Optional[str] = Header(default=None)):
+def me(
+    authorization: Optional[str] = Header(default=None),
+    x_app_version: Optional[str] = Header(default=None),
+):
     user = _require_user(authorization)
+    if not x_app_version:
+        db.broadcast_v110_update_notice(user["id"])
     return {
         "user": user,
         "friends": db.get_friends(user["id"]),
