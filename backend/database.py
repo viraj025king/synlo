@@ -1106,7 +1106,7 @@ def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
 
 
 def broadcast_v110_update_notice():
-    conn = _DB()
+    conn = _connect()
     try:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sys_id = "synlo_official_system"
@@ -1129,27 +1129,34 @@ def broadcast_v110_update_notice():
         for u in users:
             pair = sorted([sys_id, u["id"]])
             dm_code = f"DM_{pair[0][:8]}_{pair[1][:8]}".upper()
-            already = conn.execute(
-                "SELECT 1 FROM messages WHERE room_code = ? AND sender_id = ? AND content LIKE ?",
-                (dm_code, sys_id, "Synlo v1.1.0 is live!%"),
-            ).fetchone()
-            if already:
-                continue
             conn.execute(
                 "INSERT OR IGNORE INTO rooms (code, name, is_anonymous, created_by, created_at) VALUES (?, ?, 0, ?, ?)",
                 (dm_code, "synlo", sys_id, now_iso),
             )
             conn.execute(
-                """INSERT INTO unseen_requests (recipient_id, sender_id, dm_room_code, status, updated_at)
-                   VALUES (?, ?, ?, 'pending', ?)
-                   ON CONFLICT(recipient_id, sender_id) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at""",
+                "INSERT OR IGNORE INTO friends (user_id, friend_user_id, dm_room_code, created_at) VALUES (?, ?, ?, ?)",
                 (u["id"], sys_id, dm_code, now_iso),
             )
             conn.execute(
-                """INSERT INTO messages (room_code, sender_id, sender_name, content, image_data, created_at)
-                   VALUES (?, ?, ?, ?, '', ?)""",
-                (dm_code, sys_id, "synlo", notice_text, now_iso),
+                "INSERT OR IGNORE INTO friends (user_id, friend_user_id, dm_room_code, created_at) VALUES (?, ?, ?, ?)",
+                (sys_id, u["id"], dm_code, now_iso),
             )
+            conn.execute(
+                """INSERT INTO unseen_requests (recipient_id, sender_id, dm_room_code, status, updated_at)
+                   VALUES (?, ?, ?, 'unseen', ?)
+                   ON CONFLICT(recipient_id, sender_id) DO UPDATE SET status = 'unseen', updated_at = excluded.updated_at""",
+                (u["id"], sys_id, dm_code, now_iso),
+            )
+            already = conn.execute(
+                "SELECT 1 FROM messages WHERE room_code = ? AND sender_id = ? AND content LIKE ?",
+                (dm_code, sys_id, "Synlo v1.1.0 is live!%"),
+            ).fetchone()
+            if not already:
+                conn.execute(
+                    """INSERT INTO messages (room_code, sender_id, sender_name, content, image_data, created_at)
+                       VALUES (?, ?, ?, ?, '', ?)""",
+                    (dm_code, sys_id, "synlo", notice_text, now_iso),
+                )
         conn.commit()
         print(f"Broadcasted v1.1.0 notice to {len(users)} users")
     except Exception as exc:
