@@ -338,7 +338,7 @@ def init_db():
         candidate = str(random.randint(10000001, 99999999))
         conn.execute("UPDATE users SET uid = ? WHERE id = ?", (candidate, r["id"]))
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uid ON users(uid)")
-        conn.execute("ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS otp_code_hash TEXT")
+    conn.execute("ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS otp_code_hash TEXT")
     conn.commit()
     conn.close()
 
