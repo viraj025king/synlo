@@ -699,7 +699,7 @@ def add_friend_chat(user_id: str, friend_username: str):
         return None, "Enter a friend's username."
 
     conn = _DB()
-    conn.execute("SELECT id, username, display_name FROM users WHERE username = ?", (clean_friend,))
+    conn.execute("SELECT id, username, display_name, uid, COALESCE(bio, '') AS bio FROM users WHERE LOWER(username) = LOWER(?) OR uid = ?", (clean_friend.lstrip("@"), clean_friend.lstrip("@")))
     friend = conn.cur.fetchone()
     if not friend:
         conn.close()
@@ -769,11 +769,11 @@ def get_friends(user_id: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT f.friend_user_id AS friend_id, f.dm_room_code, u.username, u.display_name
+        SELECT f.friend_user_id AS friend_id, f.dm_room_code, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio
         FROM friends f
         JOIN users u ON u.id = f.friend_user_id
         WHERE f.user_id = ?
-        ORDER BY u.display_name ASC
+        ORDER BY u.username ASC
         """,
         (user_id,),
     )
@@ -842,7 +842,7 @@ def get_unseen_requests(user_id: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT r.sender_id, r.dm_room_code, r.updated_at, u.username, u.display_name,
+        SELECT r.sender_id, r.dm_room_code, r.updated_at, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid,
                (
                    SELECT m.content FROM messages m
                    WHERE m.room_code = r.dm_room_code
@@ -1006,3 +1006,83 @@ def reset_all_accounts():
         conn.execute(f'DELETE FROM {tbl}')
     conn.commit()
     conn.close()
+
+import time
+
+
+def _generate_unique_uid(conn) -> str:
+    for _ in range(40):
+        cand = str(10000000 + secrets.randbelow(89999999))
+        if not conn.execute("SELECT 1 FROM users WHERE uid = ?", (cand,)).fetchone():
+            return cand
+    return str(10000000 + (int(time.time() * 1000) % 89999999))
+
+
+def _normalize_username(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9_.]", "", (raw or "").strip().lower().lstrip("@"))
+    return cleaned[:24]
+
+
+def get_user_public_profile(user_id: str) -> dict:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT id, username, uid, COALESCE(bio, '') AS bio, email, phone FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return {}
+        uid_val = row["uid"]
+        if not uid_val:
+            uid_val = _generate_unique_uid(conn)
+            conn.execute("UPDATE users SET uid = ? WHERE id = ?", (uid_val, user_id))
+            conn.commit()
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "display_name": row["username"],
+            "uid": uid_val,
+            "bio": row["bio"] or "",
+        }
+    finally:
+        conn.close()
+
+
+def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT id, username, uid, COALESCE(bio, '') AS bio FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            return None, "Account not found"
+        target_username = row["username"]
+        if new_username and new_username.strip():
+            norm = _normalize_username(new_username)
+            if len(norm) < 3:
+                return None, "Username must be at least 3 characters (a-z, 0-9, _, .)"
+            taken = conn.execute(
+                "SELECT id FROM users WHERE LOWER(username) = ? AND id != ?",
+                (norm, user_id),
+            ).fetchone()
+            if taken:
+                return None, f"@{norm} is already taken"
+            target_username = norm
+        target_bio = (row["bio"] or "") if bio is None else str(bio).strip()[:140]
+        uid_val = row["uid"] or _generate_unique_uid(conn)
+        conn.execute(
+            "UPDATE users SET username = ?, display_name = ?, uid = ?, bio = ? WHERE id = ?",
+            (target_username, target_username, uid_val, target_bio, user_id),
+        )
+        conn.execute(
+            "UPDATE messages SET sender_name = ? WHERE sender_id = ?",
+            (target_username, user_id),
+        )
+        conn.commit()
+        return {
+            "id": user_id,
+            "username": target_username,
+            "display_name": target_username,
+            "uid": uid_val,
+            "bio": target_bio,
+        }, None
+    finally:
+        conn.close()

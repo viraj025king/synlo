@@ -24,14 +24,18 @@ import java.util.concurrent.TimeUnit
 data class UserProfile(
     val id: String,
     val username: String,
-    val displayName: String
+    val displayName: String,
+    val uid: String = "",
+    val bio: String = ""
 )
 
 data class FriendItem(
     val friendId: String,
     val username: String,
     val displayName: String,
-    val dmRoomCode: String
+    val dmRoomCode: String,
+    val uid: String = "",
+    val bio: String = ""
 )
 
 data class UnseenItem(
@@ -39,7 +43,9 @@ data class UnseenItem(
     val username: String,
     val displayName: String,
     val dmRoomCode: String,
-    val lastMessage: String
+    val preview: String = "",
+    val updatedAt: String = "",
+    val uid: String = ""
 )
 
 enum class DeliveryState {
@@ -234,6 +240,35 @@ object SynloApi {
         }
     }
 
+
+    suspend fun updateProfile(token: String, username: String, bio: String): UserProfile =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject()
+                .put("username", username.trim())
+                .put("bio", bio.trim())
+            val body = payload.toString().toRequestBody(jsonMedia)
+            val req = Request.Builder()
+                .url("$BASE_URL/api/profile/update")
+                .header("Authorization", "Bearer $token")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(obj.optString("detail", "Could not update profile"))
+                }
+                val u = obj.getJSONObject("user")
+                UserProfile(
+                    id = u.getString("id"),
+                    username = u.getString("username"),
+                    displayName = u.getString("username"),
+                    uid = u.optString("uid", ""),
+                    bio = u.optString("bio", "")
+                )
+            }
+        }
+
     suspend fun addFriend(token: String, username: String): Pair<List<FriendItem>, List<UnseenItem>> =
         withContext(Dispatchers.IO) {
             val payload = JSONObject().put("username", username.trim())
@@ -398,4 +433,21 @@ object SynloApi {
             clientNonce = m.optString("client_nonce", "")
         )
     }
+
+
+    fun formatLocalTime(rawIso: String): String {
+        if (rawIso.isBlank()) return ""
+        return try {
+            val normalized = rawIso.trim().let {
+                if (it.endsWith("Z") || it.contains("+") || it.drop(10).contains("-")) it
+                else it.replace(" ", "T") + "Z"
+            }
+            val instant = java.time.Instant.parse(normalized)
+            val localZdt = instant.atZone(java.time.ZoneId.systemDefault())
+            java.time.format.DateTimeFormatter.ofPattern("hh:mm a").format(localZdt)
+        } catch (_: Exception) {
+            rawIso.substringAfter("T", rawIso).take(5)
+        }
+    }
+
 }

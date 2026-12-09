@@ -47,6 +47,11 @@ class LoginRequest(BaseModel):
     password: str
 
 
+
+class ProfileUpdateRequest(BaseModel):
+    username: str = ""
+    bio: Optional[str] = None
+
 class AddFriendRequest(BaseModel):
     username: str
 
@@ -186,6 +191,15 @@ def logout(authorization: Optional[str] = Header(default=None)):
     return {"ok": True}
 
 
+
+@app.post("/api/profile/update")
+def update_profile(req: ProfileUpdateRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    updated, err = db.update_user_profile(user["id"], req.username, req.bio)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"user": updated}
+
 @app.post("/api/friends")
 def add_friend(req: AddFriendRequest, authorization: Optional[str] = Header(default=None)):
     user = _require_user(authorization)
@@ -236,7 +250,7 @@ async def ws_chat(websocket: WebSocket, room_code: str):
 
     if user:
         client_id = user["id"]
-        sender_name = user["display_name"]
+        sender_name = user["username"]
     else:
         client_id = websocket.query_params.get("anon_id") or ("anon_" + secrets.token_hex(6))
         sender_name = (websocket.query_params.get("anon_name") or "Guest").strip()[:24] or "Guest"

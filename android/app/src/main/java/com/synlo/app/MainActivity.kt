@@ -4,7 +4,20 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+Factory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -741,7 +754,7 @@ fun SynloMobileApp() {
                                             val (f, un) = SynloApi.addFriend(token, friendHandle)
                                             friends = f
                                             unseen = un
-                                            f.find { it.username.equals(friendHandle, ignoreCase = true) }?.let { added ->
+                                            f.find { it.username.equals(friendHandle.trimStart('@'), ignoreCase = true) || it.uid == friendHandle.trim() }?.let { added ->
                                                 preloadedChats[added.dmRoomCode] = try {
                                                     SynloApi.fetchMessages(added.dmRoomCode)
                                                 } catch (_: Exception) {
@@ -801,6 +814,17 @@ fun SynloMobileApp() {
                                             statusMessage = "Could not open room"
                                         } finally {
                                             openingAnonInbox = false
+                                        }
+                                    }
+                                },
+                                onUpdateProfile = { newUsername, newBio, onDone ->
+                                    scope.launch {
+                                        try {
+                                            val updated = SynloApi.updateProfile(token, newUsername, newBio)
+                                            currentUser = updated
+                                            onDone(null)
+                                        } catch (e: Exception) {
+                                            onDone(e.message ?: "Failed to update profile")
                                         }
                                     }
                                 },
@@ -1526,6 +1550,7 @@ private fun InboxScreen(
     onOpenFriend: (FriendItem) -> Unit,
     onOpenUnseen: (UnseenItem) -> Unit,
     onOpenAnon: (String, () -> Unit) -> Unit,
+    onUpdateProfile: (newUsername: String, newBio: String, onDone: (String?) -> Unit) -> Unit,
     onDeleteAccount: (() -> Unit) -> Unit,
     onLogout: () -> Unit
 ) {
@@ -1680,15 +1705,21 @@ private fun InboxScreen(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    val clipboard = LocalClipboardManager.current
+                    var editUsername by remember(user.username) { mutableStateOf(user.username) }
+                    var editBio by remember(user.bio) { mutableStateOf(user.bio) }
+                    var savingProfile by remember { mutableStateOf(false) }
+                    var profileMsg by remember { mutableStateOf<String?>(null) }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Account & Security", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text("Profile & Security", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "@${user.username}",
+                                text = "@${user.username}  •  UID: ${user.uid.ifBlank { "Assigning..." }}",
                                 color = CyanNeon,
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace
@@ -1703,6 +1734,86 @@ private fun InboxScreen(
                             }
                         ) {
                             Text("Done", color = TextSecondary)
+                        }
+                    }
+
+
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "UID: ${user.uid.ifBlank { "—" }}",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Surface(
+                                    color = CyanNeon.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.bouncyClick(enabled = user.uid.isNotBlank()) {
+                                        clipboard.setText(AnnotatedString(user.uid))
+                                        profileMsg = "UID copied to clipboard"
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Copy UID",
+                                        color = CyanNeon,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = editUsername,
+                                onValueChange = { editUsername = it; profileMsg = null },
+                                singleLine = true,
+                                label = { Text("Unique @username") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = editBio,
+                                onValueChange = { if (it.length <= 140) editBio = it; profileMsg = null },
+                                singleLine = true,
+                                label = { Text("Bio / Status (optional)") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (profileMsg != null) {
+                                Text(
+                                    text = profileMsg!!,
+                                    color = if (profileMsg!!.contains("saved", true) || profileMsg!!.contains("copied", true)) CyanNeon else Color(0xFFF87171),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Button(
+                                enabled = !savingProfile && editUsername.trim().length >= 3,
+                                onClick = {
+                                    savingProfile = true
+                                    profileMsg = null
+                                    onUpdateProfile(editUsername, editBio) { err ->
+                                        savingProfile = false
+                                        profileMsg = err ?: "Profile saved"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(if (savingProfile) "Saving..." else "Save Profile")
+                            }
                         }
                     }
 
@@ -1835,7 +1946,7 @@ private fun InboxScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = user.displayName,
+                                    text = "@${user.username}",
                                     color = TextPrimary,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
@@ -2307,33 +2418,122 @@ private fun ChatScreen(
 
     if (previewImageBitmap != null) {
         Dialog(onDismissRequest = { previewImageBitmap = null }) {
+            var zoomScale by remember { mutableFloatStateOf(1f) }
+            var panOffset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
             Surface(
-                color = BgCard,
-                shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(22.dp))
-                    .bouncyClick { previewImageBitmap = null }
+                    .clip(RoundedCornerShape(24.dp))
+                    .border(1.dp, SynloBorder, RoundedCornerShape(24.dp)),
+                color = Color(0xF50B1020)
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Image(
-                        bitmap = previewImageBitmap!!.asImageBitmap(),
-                        contentDescription = "Full Photo",
-                        contentScale = ContentScale.Fit,
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Pinch to zoom • Drag to pan",
+                            color = SynloTextMuted,
+                            fontSize = 12.sp
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val bmp = previewImageBitmap ?: return@clickable
+                                    try {
+                                        val filename = "Synlo_${System.currentTimeMillis()}.jpg"
+                                        val values = ContentValues().apply {
+                                            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                                            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Synlo")
+                                            }
+                                        }
+                                        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                        if (uri != null) {
+                                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                                bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                                            }
+                                            Toast.makeText(context, "Saved to Gallery (Pictures/Synlo)", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            color = SynloCyan.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Save to Gallery",
+                                color = SynloCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 460.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Tap anywhere to close",
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    )
+                            .heightIn(min = 240.dp, max = 440.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black)
+                            .pointerInput(Unit) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    zoomScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                                    panOffset = if (zoomScale > 1f) panOffset + pan else androidx.compose.ui.geometry.Offset.Zero
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = previewImageBitmap!!.asImageBitmap(),
+                            contentDescription = "Full image",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer(
+                                    scaleX = zoomScale,
+                                    scaleY = zoomScale,
+                                    translationX = panOffset.x,
+                                    translationY = panOffset.y
+                                ),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                zoomScale = 1f
+                                panOffset = androidx.compose.ui.geometry.Offset.Zero
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Reset Zoom", color = SynloTextPrimary, fontSize = 13.sp)
+                        }
+                        Button(
+                            onClick = { previewImageBitmap = null },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = SynloIndigo)
+                        ) {
+                            Text("Close", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
+        }
+    }
         }
     }
 
@@ -2675,7 +2875,7 @@ private fun ChatScreen(
                             .border(1.dp, BorderGlass, CircleShape)
                             .bouncyClick {
                                 galleryPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    "image/*"
                                 )
                             }
                     ) {
