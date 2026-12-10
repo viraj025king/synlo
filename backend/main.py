@@ -234,6 +234,8 @@ def get_ice_servers():
     turn_user = (os.environ.get("TURN_USERNAME") or "").strip()
     turn_cred = (os.environ.get("TURN_CREDENTIAL") or "").strip()
     if turn_url:
+        if not turn_url.startswith(("turn:", "turns:", "stun:", "stuns:")):
+            turn_url = f"turn:{turn_url}"
         entry = {"urls": turn_url}
         if turn_user:
             entry["username"] = turn_user
