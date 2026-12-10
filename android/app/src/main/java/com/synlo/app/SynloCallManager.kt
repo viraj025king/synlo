@@ -1,13 +1,20 @@
 package com.synlo.app
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -22,7 +29,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
-import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -31,9 +38,31 @@ import org.webrtc.VideoTrack
 
 enum class CallPhase {
     IDLE,
-    OUTGOING_RINGING,
-    INCOMING_RINGING,
-    CONNECTED
+    OUTGOING_CALLING,   // Invite sent, waiting for peer device acknowledgment
+    OUTGOING_RINGING,   // Peer device received invite and is actively ringing
+    INCOMING_RINGING,   // Incoming call on this device
+    CONNECTED           // Active WebRTC media session with live timer
+}
+
+data class CallLogEntry(
+    val id: String,
+    val peerId: String,
+    val peerName: String,
+    val isVideo: Boolean,
+    val direction: String, // "outgoing", "incoming", "missed"
+    val timestampMs: Long,
+    val durationSec: Long
+)
+
+object SynloCallHolder {
+    @Volatile
+    private var instance: SynloCallManager? = null
+
+    fun get(context: Context): SynloCallManager {
+        return instance ?: synchronized(this) {
+            instance ?: SynloCallManager(context.applicationContext).also { instance = it }
+        }
+    }
 }
 
 class SynloCallManager(private val appContext: Context) {
@@ -66,11 +95,78 @@ class SynloCallManager(private val appContext: Context) {
         private set
     var isCameraOff by mutableStateOf(false)
         private set
+    var isMinimized by mutableStateOf(false)
+        private set
     var connectedAtMillis by mutableLongStateOf(0L)
         private set
 
+    val callHistory = mutableStateListOf<CallLogEntry>()
+
+    private var currentDirection = "outgoing"
     private var ringtone: Ringtone? = null
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
+
+    init {
+        loadCallHistory()
+    }
+
+    private fun loadCallHistory() {
+        runCatching {
+            val sp = appContext.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            val arr = JSONArray(sp.getString("call_history_json", "[]") ?: "[]")
+            callHistory.clear()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                callHistory.add(
+                    CallLogEntry(
+                        id = o.optString("id", "${System.currentTimeMillis()}_$i"),
+                        peerId = o.optString("peerId", ""),
+                        peerName = o.optString("peerName", "Friend"),
+                        isVideo = o.optBoolean("isVideo", false),
+                        direction = o.optString("direction", "outgoing"),
+                        timestampMs = o.optLong("timestampMs", System.currentTimeMillis()),
+                        durationSec = o.optLong("durationSec", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun recordCallLog(direction: String, durationSec: Long) {
+        if (peerUserId.isBlank()) return
+        val entry = CallLogEntry(
+            id = "call_${System.currentTimeMillis()}",
+            peerId = peerUserId,
+            peerName = peerName.ifBlank { "Friend" },
+            isVideo = isVideoCall,
+            direction = direction,
+            timestampMs = System.currentTimeMillis(),
+            durationSec = durationSec
+        )
+        callHistory.add(0, entry)
+        while (callHistory.size > 50) {
+            callHistory.removeAt(callHistory.lastIndex)
+        }
+        runCatching {
+            val arr = JSONArray()
+            callHistory.forEach { item ->
+                arr.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("peerId", item.peerId)
+                        .put("peerName", item.peerName)
+                        .put("isVideo", item.isVideo)
+                        .put("direction", item.direction)
+                        .put("timestampMs", item.timestampMs)
+                        .put("durationSec", item.durationSec)
+                )
+            }
+            appContext.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("call_history_json", arr.toString())
+                .apply()
+        }
+    }
 
     private fun ensureFactory() {
         if (factory != null) return
@@ -86,17 +182,62 @@ class SynloCallManager(private val appContext: Context) {
             .createPeerConnectionFactory()
     }
 
-    private fun startRingtone() {
+    private fun cancelCallNotification() {
+        runCatching {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            nm.cancel(9091)
+        }
+    }
+
+    private fun startRingtoneAndVibrate() {
         stopRingtone()
         runCatching {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            ringtone = RingtoneManager.getRingtone(appContext, uri)?.also { it.play() }
+            ringtone = RingtoneManager.getRingtone(appContext, uri)?.apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    isLooping = true
+                }
+                play()
+            }
+        }
+        runCatching {
+            val pattern = longArrayOf(0L, 650L, 450L, 650L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = appContext.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(VibrationEffect.createWaveform(pattern, 0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(pattern, 0)
+                }
+            }
         }
     }
 
     private fun stopRingtone() {
+        cancelCallNotification()
         runCatching { ringtone?.stop() }
         ringtone = null
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.cancel()
+            } else {
+                @Suppress("DEPRECATION")
+                val v = appContext.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                v.cancel()
+            }
+        }
     }
 
     private fun configureAudioMode(inCall: Boolean, speaker: Boolean) {
@@ -110,21 +251,32 @@ class SynloCallManager(private val appContext: Context) {
         }
     }
 
-    fun startOutgoingCall(targetId: String, targetName: String, video: Boolean) {
-        if (phase != CallPhase.IDLE || targetId.isBlank()) return
+    fun setMinimizedState(minimized: Boolean) {
+        isMinimized = minimized
+    }
+
+    fun startOutgoingCall(targetId: String, targetName: String, video: Boolean): Boolean {
+        if (phase != CallPhase.IDLE || targetId.isBlank()) return false
         peerUserId = targetId
         peerName = targetName
         isVideoCall = video
+        currentDirection = "outgoing"
         isMuted = false
         isCameraOff = false
+        isMinimized = false
         isSpeakerOn = video
-        phase = CallPhase.OUTGOING_RINGING
+        phase = CallPhase.OUTGOING_CALLING
 
         val invite = JSONObject()
             .put("type", "call_invite")
             .put("target_user_id", targetId)
             .put("is_video", video)
-        SynloNotificationService.sendSignal(invite)
+        val sent = SynloNotificationService.sendSignal(invite)
+        if (!sent) {
+            cleanup(saveLog = false)
+            return false
+        }
+        return true
     }
 
     fun acceptIncomingCall() {
@@ -132,6 +284,7 @@ class SynloCallManager(private val appContext: Context) {
         stopRingtone()
         isMuted = false
         isCameraOff = false
+        isMinimized = false
         isSpeakerOn = isVideoCall
         configureAudioMode(inCall = true, speaker = isSpeakerOn)
         setupPeerConnection(isVideoCall)
@@ -155,7 +308,7 @@ class SynloCallManager(private val appContext: Context) {
                     .put("target_user_id", target)
             )
         }
-        cleanup()
+        cleanup(saveLog = true)
     }
 
     fun handleSignal(msg: JSONObject) {
@@ -174,12 +327,27 @@ class SynloCallManager(private val appContext: Context) {
                 peerUserId = fromId
                 peerName = fromName
                 isVideoCall = msg.optBoolean("is_video", false)
+                currentDirection = "incoming"
+                isMinimized = false
                 phase = CallPhase.INCOMING_RINGING
-                startRingtone()
+                startRingtoneAndVibrate()
+
+                // Send immediate ringing receipt back to caller (WhatsApp Calling -> Ringing transition)
+                SynloNotificationService.sendSignal(
+                    JSONObject()
+                        .put("type", "call_ringing")
+                        .put("target_user_id", fromId)
+                )
+            }
+
+            "call_ringing" -> {
+                if (phase == CallPhase.OUTGOING_CALLING && fromId == peerUserId) {
+                    phase = CallPhase.OUTGOING_RINGING
+                }
             }
 
             "call_accept" -> {
-                if (phase == CallPhase.OUTGOING_RINGING && fromId == peerUserId) {
+                if ((phase == CallPhase.OUTGOING_CALLING || phase == CallPhase.OUTGOING_RINGING) && fromId == peerUserId) {
                     configureAudioMode(inCall = true, speaker = isSpeakerOn)
                     setupPeerConnection(isVideoCall)
                     phase = CallPhase.CONNECTED
@@ -190,7 +358,7 @@ class SynloCallManager(private val appContext: Context) {
 
             "call_reject", "call_hangup" -> {
                 if (fromId == peerUserId || peerUserId.isBlank()) {
-                    cleanup()
+                    cleanup(saveLog = true)
                 }
             }
 
@@ -265,7 +433,7 @@ class SynloCallManager(private val appContext: Context) {
                 )
             }
 
-            override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
+            override fun onTrack(transceiver: RtpTransceiver?) {
                 val track = transceiver?.receiver?.track()
                 if (track is VideoTrack) {
                     remoteVideoTrack = track
@@ -282,7 +450,7 @@ class SynloCallManager(private val appContext: Context) {
                     newState == PeerConnection.IceConnectionState.FAILED ||
                     newState == PeerConnection.IceConnectionState.CLOSED
                 ) {
-                    cleanup()
+                    cleanup(saveLog = true)
                 }
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
@@ -371,7 +539,15 @@ class SynloCallManager(private val appContext: Context) {
         runCatching { videoCapturer?.switchCamera(null) }
     }
 
-    fun cleanup() {
+    fun cleanup(saveLog: Boolean = false) {
+        if (saveLog && peerUserId.isNotBlank()) {
+            val dur = if (connectedAtMillis > 0L) (System.currentTimeMillis() - connectedAtMillis) / 1000L else 0L
+            val dir = when {
+                currentDirection == "incoming" && connectedAtMillis == 0L -> "missed"
+                else -> currentDirection
+            }
+            recordCallLog(dir, dur)
+        }
         stopRingtone()
         configureAudioMode(inCall = false, speaker = false)
         runCatching { videoCapturer?.stopCapture() }
@@ -397,6 +573,7 @@ class SynloCallManager(private val appContext: Context) {
         isMuted = false
         isSpeakerOn = false
         isCameraOff = false
+        isMinimized = false
         connectedAtMillis = 0L
         phase = CallPhase.IDLE
     }

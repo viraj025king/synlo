@@ -1,5 +1,7 @@
 package com.synlo.app
 
+import androidx.compose.ui.zIndex
+
 import androidx.compose.foundation.combinedClickable
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -629,7 +631,7 @@ fun SynloMobileApp() {
         }
         ed.apply()
     }
-    val callManager = remember { SynloCallManager(context.applicationContext) }
+    val callManager = remember { SynloCallHolder.get(context.applicationContext) }
     var pendingCallRequest by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     val callPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
@@ -642,7 +644,11 @@ fun SynloMobileApp() {
             if (req.first == "__ACCEPT__") {
                 callManager.acceptIncomingCall()
             } else {
-                callManager.startOutgoingCall(req.first, req.second, req.third)
+                val ok = callManager.startOutgoingCall(req.first, req.second, req.third)
+                if (!ok) {
+                    run { val uid = user?.id.orEmpty(); val tok = prefs.getString("token", "").orEmpty(); if (uid.isNotBlank() && tok.isNotBlank()) SynloNotificationService.start(context, uid, tok) }
+                    android.widget.Toast.makeText(context, "Connecting call server... tap call again in 2s", android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else if (!audioOk) {
             android.widget.Toast.makeText(context, "Microphone permission is required for calls", android.widget.Toast.LENGTH_SHORT).show()
@@ -657,21 +663,23 @@ fun SynloMobileApp() {
         }
         if (missing.isEmpty()) {
             if (targetId == "__ACCEPT__") callManager.acceptIncomingCall()
-            else callManager.startOutgoingCall(targetId, targetName, isVideo)
+            else {
+                val ok = callManager.startOutgoingCall(targetId, targetName, isVideo)
+                if (!ok) {
+                    run { val uid = user?.id.orEmpty(); val tok = prefs.getString("token", "").orEmpty(); if (uid.isNotBlank() && tok.isNotBlank()) SynloNotificationService.start(context, uid, tok) }
+                    android.widget.Toast.makeText(context, "Connecting call server... tap call again in 2s", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         } else {
             pendingCallRequest = Triple(targetId, targetName, isVideo)
             callPermLauncher.launch(missing.toTypedArray())
         }
     }
 
-    LaunchedEffect(user?.id) {
-        if (user?.id.isNullOrBlank()) return@LaunchedEffect
-        SynloLiveBus.callSignals.collect { sig ->
-            callManager.handleSignal(sig)
-        }
-    }
+
 
     var activeChat by remember { mutableStateOf<ActiveChatTarget?>(null) }
+    var showCallsHub by remember { mutableStateOf(false) }
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var onlineCount by remember { mutableIntStateOf(1) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -723,19 +731,24 @@ fun SynloMobileApp() {
         if (user?.id.isNullOrBlank()) return@LaunchedEffect
         SynloLiveBus.incomingDm.collect { alert ->
             if (activeChat?.code != alert.roomCode) {
-                locallyReadRooms.remove(alert.roomCode)
                 val existing = preloadedChats[alert.roomCode].orEmpty()
-                val synthetic = ChatMessage(
-                    id = "push_${System.currentTimeMillis()}",
-                    roomCode = alert.roomCode,
-                    senderId = alert.senderId,
-                    senderName = alert.senderName,
-                    content = alert.preview,
-                    imageData = "",
-                    createdAt = java.time.Instant.now().toString(),
-                    deliveryState = DeliveryState.DELIVERED
-                )
-                preloadedChats[alert.roomCode] = existing + synthetic
+                val alreadyPresent = existing.takeLast(5).any {
+                    it.senderId == alert.senderId && it.content.trim() == alert.preview.trim()
+                }
+                if (!alreadyPresent) {
+                    locallyReadRooms.remove(alert.roomCode)
+                    val synthetic = ChatMessage(
+                        id = "push_${System.currentTimeMillis()}",
+                        roomCode = alert.roomCode,
+                        senderId = alert.senderId,
+                        senderName = alert.senderName,
+                        content = alert.preview,
+                        imageData = "",
+                        createdAt = java.time.Instant.now().toString(),
+                        deliveryState = DeliveryState.DELIVERED
+                    )
+                    preloadedChats[alert.roomCode] = existing + synthetic
+                }
             }
         }
     }
@@ -991,6 +1004,7 @@ fun SynloMobileApp() {
     val screenStage = when {
         booting -> "boot"
         activeChat != null -> "chat"
+        showCallsHub && user != null -> "calls"
         user != null -> "inbox"
         else -> "auth"
     }
@@ -1132,6 +1146,19 @@ fun SynloMobileApp() {
                             )
                         }
                     }
+                    "calls" -> {
+                        val currentUser = user
+                        if (currentUser != null) {
+                            CallsHubScreen(
+                                friends = friends,
+                                callHistory = callManager.callHistory,
+                                onBack = { showCallsHub = false },
+                                onStartCall = { friendId, friendName, isVideo ->
+                                    requestCallStart(friendId, friendName, isVideo)
+                                }
+                            )
+                        }
+                    }
                     "inbox" -> {
                     
 
@@ -1236,6 +1263,7 @@ fun SynloMobileApp() {
     val currentUser = user
                         if (currentUser != null) {
                             InboxScreen(
+                                onOpenCalls = { showCallsHub = true },
                                 user = currentUser,
                                 friends = friends,
                                 unseen = unseen,
@@ -2048,6 +2076,7 @@ private fun InboxScreen(
     openingAnon: Boolean,
     deletingAccount: Boolean,
     onToast: (String) -> Unit,
+    onOpenCalls: () -> Unit = {},
     onAddFriend: (String, () -> Unit) -> Unit,
     onOpenFriend: (FriendItem) -> Unit,
     onOpenUnseen: (UnseenItem) -> Unit,
@@ -2517,21 +2546,39 @@ private fun InboxScreen(
                             }
                         }
 
-                        Surface(
-                            color = BgElevated,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .size(42.dp)
-                                .border(1.dp, LightCatcherBorder, RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
-                                .bouncyClick {
-                                    deleteConfirmText = ""
-                                    deleteLocalError = null
-                                    showSettingsDialog = true
-                                }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                SettingsGearIcon(tint = TextPrimary)
+                            Surface(
+                                color = IndigoCore.copy(alpha = 0.24f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .border(1.dp, IndigoCore.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .bouncyClick { onOpenCalls() }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = "\uD83D\uDCDE", fontSize = 17.sp)
+                                }
+                            }
+                            Surface(
+                                color = BgElevated,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .bouncyClick {
+                                        deleteConfirmText = ""
+                                        deleteLocalError = null
+                                        showSettingsDialog = true
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    SettingsGearIcon(tint = TextPrimary)
+                                }
                             }
                         }
                     }
@@ -3011,14 +3058,16 @@ private fun ChatScreen(
         }
     }
 
-    var initialScrollDone by remember(target.code) { mutableStateOf(false) }
-    LaunchedEffect(target.code, messages.size) {
+    val lastMsgId = messages.lastOrNull()?.id.orEmpty()
+    var openedAtMs by remember(target.code) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(target.code, messages.size, lastMsgId) {
         if (messages.isNotEmpty()) {
-            if (!initialScrollDone) {
-                listState.scrollToItem(messages.size - 1)
-                initialScrollDone = true
+            androidx.compose.runtime.withFrameNanos { }
+            val withinInitialLoad = (System.currentTimeMillis() - openedAtMs) < 1500L
+            if (withinInitialLoad) {
+                listState.scrollToItem(messages.lastIndex, scrollOffset = Int.MAX_VALUE)
             } else if (isAtBottom) {
-                listState.animateScrollToItem(messages.size - 1)
+                listState.animateScrollToItem(messages.lastIndex)
             }
         }
     }
@@ -3789,6 +3838,256 @@ private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
 
 
 @Composable
+private fun CallsHubScreen(
+    friends: List<FriendItem>,
+    callHistory: List<CallLogEntry>,
+    onBack: () -> Unit,
+    onStartCall: (String, String, Boolean) -> Unit
+) {
+    val timeFmt = remember { java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.US) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Surface(
+            color = BgGlass,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .fillMaxWidth()
+                .border(1.dp, LightCatcherBorder, RoundedCornerShape(22.dp))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = BgElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
+                        .bouncyClick { onBack() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        BackArrowIcon(tint = TextPrimary)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Calls",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = "End-to-end encrypted voice & video",
+                        color = TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Surface(
+                    color = Color(0xFF10B981).copy(alpha = 0.16f),
+                    shape = CircleShape,
+                    modifier = Modifier.border(1.dp, Color(0xFF10B981).copy(alpha = 0.45f), CircleShape)
+                ) {
+                    Text(
+                        text = "HD P2P",
+                        color = Color(0xFF34D399),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Text(
+                    text = "START A CALL (${friends.size})",
+                    color = CyanNeon,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+
+            if (friends.isEmpty()) {
+                item {
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(18.dp))
+                    ) {
+                        Text(
+                            text = "Add friends in Chats to start voice or video calls.",
+                            color = TextMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
+                }
+            } else {
+                items(friends, key = { "dial_${it.friendId}" }) { f ->
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, LightCatcherBorder, RoundedCornerShape(18.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(avatarBrushFor(f.username)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = f.displayName,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "@${f.username}",
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    color = Color(0xFF10B981).copy(alpha = 0.18f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .border(1.dp, Color(0xFF10B981).copy(alpha = 0.45f), CircleShape)
+                                        .bouncyClick { onStartCall(f.friendId, f.displayName, false) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(text = "\uD83D\uDCDE", fontSize = 15.sp)
+                                    }
+                                }
+                                Surface(
+                                    color = IndigoCore.copy(alpha = 0.24f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .border(1.dp, IndigoCore.copy(alpha = 0.55f), CircleShape)
+                                        .bouncyClick { onStartCall(f.friendId, f.displayName, true) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(text = "\uD83C\uDFA5", fontSize = 15.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (callHistory.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "RECENT CALLS",
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+                items(callHistory, key = { it.id }) { log ->
+                    val isMissed = log.direction == "missed"
+                    val dirLabel = when (log.direction) {
+                        "incoming" -> "Incoming"
+                        "missed" -> "Missed"
+                        else -> "Outgoing"
+                    }
+                    val durLabel = if (log.durationSec > 0L) {
+                        String.format(java.util.Locale.US, " • %02d:%02d", log.durationSec / 60L, log.durationSec % 60L)
+                    } else ""
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                            .bouncyClick { onStartCall(log.peerId, log.peerName, log.isVideo) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(avatarBrushFor(log.peerName)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = log.peerName.firstOrNull()?.uppercase() ?: "S",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = log.peerName,
+                                    color = if (isMissed) DangerSoft else TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "$dirLabel$durLabel • ${timeFmt.format(java.util.Date(log.timestampMs))}",
+                                    color = TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Text(
+                                text = if (log.isVideo) "\uD83C\uDFA5" else "\uD83D\uDCDE",
+                                fontSize = 16.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SynloCallOverlay(
     callManager: SynloCallManager,
     onAcceptWithPermissions: () -> Unit
@@ -3797,22 +4096,110 @@ private fun SynloCallOverlay(
 
     var elapsedSec by remember { mutableLongStateOf(0L) }
     LaunchedEffect(callManager.phase, callManager.connectedAtMillis) {
+        if (callManager.phase != CallPhase.CONNECTED) {
+            elapsedSec = 0L
+        }
         while (callManager.phase == CallPhase.CONNECTED && callManager.connectedAtMillis > 0L) {
             elapsedSec = (System.currentTimeMillis() - callManager.connectedAtMillis) / 1000L
             kotlinx.coroutines.delay(1000L)
         }
     }
 
-    val mins = elapsedSec / 60L
+    val hours = elapsedSec / 3600L
+    val mins = (elapsedSec % 3600L) / 60L
     val secs = elapsedSec % 60L
-    val timerText = String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+    val timerText = if (hours > 0L) {
+        String.format(java.util.Locale.US, "%02d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+    }
+
+    val liveStatusText = when (callManager.phase) {
+        CallPhase.OUTGOING_CALLING -> "Calling..."
+        CallPhase.OUTGOING_RINGING -> "Ringing..."
+        CallPhase.INCOMING_RINGING -> if (callManager.isVideoCall) "Synlo video call" else "Synlo voice call"
+        CallPhase.CONNECTED -> timerText
+        CallPhase.IDLE -> ""
+    }
+
+    if (callManager.isMinimized && callManager.phase == CallPhase.CONNECTED) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .zIndex(100f),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Surface(
+                color = Color(0xFF064E3B),
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF34D399), CircleShape)
+                    .bouncyClick { callManager.setMinimizedState(false) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(text = if (callManager.isVideoCall) "\uD83C\uDFA5" else "\uD83D\uDCDE", fontSize = 14.sp)
+                        Text(
+                            text = "${callManager.peerName} • $timerText",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                    Text(
+                        text = "Tap to return",
+                        color = Color(0xFFA7F3D0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val pulse = rememberInfiniteTransition(label = "callRingPulse")
+    val ringScale by pulse.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ringScale"
+    )
 
     Surface(
-        color = Color(0xF5070B14),
-        modifier = Modifier.fillMaxSize()
+        color = Color(0xFF060B13),
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
     ) {
-        Box(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            // Remote full-screen video when active
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF0B192C),
+                            Color(0xFF060B13),
+                            Color(0xFF04070D)
+                        )
+                    )
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
             val remoteTrack = callManager.remoteVideoTrack
             if (callManager.isVideoCall && callManager.phase == CallPhase.CONNECTED && remoteTrack != null) {
                 androidx.compose.ui.viewinterop.AndroidView(
@@ -3831,16 +4218,15 @@ private fun SynloCallOverlay(
                 )
             }
 
-            // Local PiP self-preview in top-right during video call
             val localTrack = callManager.localVideoTrack
             if (callManager.isVideoCall && callManager.phase == CallPhase.CONNECTED && localTrack != null && !callManager.isCameraOff) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(16.dp)
-                        .size(width = 108.dp, height = 152.dp)
-                        .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
+                        .padding(top = 64.dp, end = 16.dp)
+                        .size(width = 112.dp, height = 160.dp)
+                        .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
                 ) {
                     androidx.compose.ui.viewinterop.AndroidView(
                         factory = { ctx ->
@@ -3864,132 +4250,229 @@ private fun SynloCallOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Surface(
-                        color = CyanNeon.copy(alpha = 0.16f),
-                        shape = CircleShape,
-                        modifier = Modifier.border(1.dp, CyanNeon.copy(alpha = 0.45f), CircleShape)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (callManager.phase == CallPhase.CONNECTED) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.10f),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .bouncyClick { callManager.setMinimizedState(true) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(text = "\u25BC", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.size(38.dp))
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        Text(text = "\uD83D\uDD12", fontSize = 11.sp)
                         Text(
-                            text = if (callManager.isVideoCall) "SYNLO VIDEO CALL" else "SYNLO VOICE CALL",
-                            color = CyanNeon,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            text = "End-to-end encrypted",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
-                    Spacer(Modifier.height(22.dp))
+
+                    Spacer(Modifier.size(38.dp))
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(top = 12.dp)
+                ) {
                     if (!callManager.isVideoCall || callManager.phase != CallPhase.CONNECTED) {
-                        Box(
-                            modifier = Modifier
-                                .size(92.dp)
-                                .clip(RoundedCornerShape(28.dp))
-                                .background(avatarBrushFor(callManager.peerName)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = callManager.peerName.firstOrNull()?.uppercase() ?: "S",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 34.sp
-                            )
+                        Box(contentAlignment = Alignment.Center) {
+                            if (callManager.phase != CallPhase.CONNECTED) {
+                                Box(
+                                    modifier = Modifier
+                                        .size((118 * ringScale).dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF10B981).copy(alpha = 0.14f))
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(104.dp)
+                                    .clip(CircleShape)
+                                    .background(avatarBrushFor(callManager.peerName))
+                                    .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = callManager.peerName.firstOrNull()?.uppercase() ?: "S",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 40.sp
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(22.dp))
                     }
+
                     Text(
                         text = callManager.peerName.ifBlank { "Friend" },
-                        color = TextPrimary,
+                        color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 24.sp
+                        fontSize = 28.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = when (callManager.phase) {
-                            CallPhase.OUTGOING_RINGING -> "Ringing..."
-                            CallPhase.INCOMING_RINGING -> if (callManager.isVideoCall) "Incoming video call..." else "Incoming voice call..."
-                            CallPhase.CONNECTED -> timerText
-                            CallPhase.IDLE -> ""
-                        },
-                        color = TextSecondary,
-                        fontSize = 14.sp
+                        text = liveStatusText,
+                        color = if (callManager.phase == CallPhase.CONNECTED) Color(0xFF34D399) else Color(0xFFCBD5E1),
+                        fontWeight = if (callManager.phase == CallPhase.CONNECTED) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 16.sp
                     )
                 }
 
                 if (callManager.phase == CallPhase.INCOMING_RINGING) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(28.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(bottom = 24.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = { callManager.rejectOrEndCall() },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = Color.White),
-                            modifier = Modifier.height(56.dp)
-                        ) {
-                            Text("Decline", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 14.dp))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Surface(
+                                color = Color(0xFFEF4444),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .bouncyClick { callManager.rejectOrEndCall() }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = "\u2715", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(text = "Decline", color = Color(0xFFCBD5E1), fontSize = 13.sp)
                         }
-                        Button(
-                            onClick = onAcceptWithPermissions,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color(0xFF041019)),
-                            modifier = Modifier.height(56.dp)
-                        ) {
-                            Text("Accept", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp))
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Surface(
+                                color = Color(0xFF10B981),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .bouncyClick { onAcceptWithPermissions() }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (callManager.isVideoCall) "\uD83C\uDFA5" else "\uD83D\uDCDE",
+                                        fontSize = 26.sp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(text = "Accept", color = Color(0xFF34D399), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                     }
                 } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                        modifier = Modifier.padding(bottom = 16.dp)
+                    Surface(
+                        color = Color(0xCC111827),
+                        shape = RoundedCornerShape(32.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp)
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(32.dp))
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
-                                onClick = { callManager.toggleMute() },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (callManager.isMuted) CyanNeon.copy(alpha = 0.22f) else BgCard,
-                                    contentColor = TextPrimary
-                                )
-                            ) {
-                                Text(if (callManager.isMuted) "Unmute" else "Mute", fontSize = 13.sp)
-                            }
-                            OutlinedButton(
-                                onClick = { callManager.toggleSpeaker() },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (callManager.isSpeakerOn) CyanNeon.copy(alpha = 0.22f) else BgCard,
-                                    contentColor = TextPrimary
-                                )
-                            ) {
-                                Text(if (callManager.isSpeakerOn) "Speaker On" else "Speaker", fontSize = 13.sp)
-                            }
-                            if (callManager.isVideoCall) {
-                                OutlinedButton(
-                                    onClick = { callManager.switchCamera() },
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = BgCard, contentColor = TextPrimary)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    color = if (callManager.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.12f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .bouncyClick { callManager.toggleSpeaker() }
                                 ) {
-                                    Text("Flip Cam", fontSize = 13.sp)
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(text = "\uD83D\uDD0A", fontSize = 20.sp)
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Speaker",
+                                    color = if (callManager.isSpeakerOn) Color.White else Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                            }
+
+                            if (callManager.isVideoCall) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Surface(
+                                        color = Color.White.copy(alpha = 0.12f),
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .bouncyClick { callManager.switchCamera() }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(text = "\uD83D\uDD04", fontSize = 20.sp)
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(text = "Flip", color = Color(0xFF94A3B8), fontSize = 11.sp)
                                 }
                             }
-                        }
-                        Button(
-                            onClick = { callManager.rejectOrEndCall() },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = Color.White),
-                            modifier = Modifier.height(54.dp)
-                        ) {
-                            Text("End Call", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 24.dp))
+
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    color = if (callManager.isMuted) Color.White else Color.White.copy(alpha = 0.12f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .bouncyClick { callManager.toggleMute() }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(text = if (callManager.isMuted) "\uD83D\uDD07" else "\uD83C\uDF99\uFE0F", fontSize = 20.sp)
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = if (callManager.isMuted) "Unmute" else "Mute",
+                                    color = if (callManager.isMuted) Color.White else Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                            }
+
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    color = Color(0xFFEF4444),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .bouncyClick { callManager.rejectOrEndCall() }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(text = "\u2715", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(text = "End", color = Color(0xFFFCA5A5), fontSize = 11.sp)
+                            }
                         }
                     }
                 }

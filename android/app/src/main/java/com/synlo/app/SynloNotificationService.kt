@@ -31,6 +31,7 @@ class SynloNotificationService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
     private var activeWs: WebSocket? = null
+    private val seenPushKeys = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
     private val wsClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
@@ -44,6 +45,10 @@ class SynloNotificationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "ACTION_DECLINE_CALL") {
+            SynloCallHolder.get(applicationContext).rejectOrEndCall()
+            return START_STICKY
+        }
         val prefs = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
         if (intent?.action == ACTION_STOP) {
             prefs.edit().remove("notif_user_id").remove("notif_token").apply()
@@ -129,16 +134,29 @@ class SynloNotificationService : Service() {
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val type = obj.optString("type", "")
         if (type.startsWith("call_") || type.startsWith("webrtc_")) {
+            SynloCallHolder.get(applicationContext).handleSignal(obj)
             SynloLiveBus.emitSignal(obj)
             if (type == "call_invite") {
                 val callerName = obj.optString("from_username", "Friend")
                 val isVideo = obj.optBoolean("is_video", false)
                 postIncomingCallNotification(callerName, isVideo)
+            } else if (type == "call_hangup" || type == "call_reject") {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(9091)
             }
             return
         }
         if (type == "new_dm_notification") {
             val roomCode = obj.optString("room_code", "")
+            val msgId = obj.optString("message_id", obj.optString("id", ""))
+            val createdAt = obj.optString("created_at", "")
+            val previewCheck = obj.optString("preview", obj.optString("content", ""))
+            val dedupKey = if (msgId.isNotBlank()) "id:$msgId" else "$roomCode|$createdAt|$previewCheck"
+            if (!seenPushKeys.add(dedupKey)) return
+            val sp = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            val seenSet = sp.getStringSet("seen_push_keys", emptySet()) ?: emptySet()
+            if (dedupKey in seenSet) return
+            sp.edit().putStringSet("seen_push_keys", (seenSet.toList().takeLast(200) + dedupKey).toSet()).apply()
             val senderName = obj.optString("sender_name", "New Message")
             val preview = obj.optString("preview", "Sent you a message")
             if (roomCode.isNotBlank() && CurrentForegroundRoom.activeRoomCode != roomCode) {
@@ -185,8 +203,23 @@ class SynloNotificationService : Service() {
 
 
     private fun postIncomingCallNotification(callerName: String, isVideo: Boolean) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val callChannel = NotificationChannel(
+                "synlo_calls_v1",
+                "Incoming Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Full-screen incoming voice and video calls"
+                enableVibration(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(callChannel)
+        }
+
         val tapIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("open_incoming_call", true)
         }
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -194,19 +227,30 @@ class SynloNotificationService : Service() {
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val kind = if (isVideo) "Incoming video call" else "Incoming voice call"
-        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+        val declineIntent = Intent(this, SynloNotificationService::class.java).apply {
+            action = "ACTION_DECLINE_CALL"
+        }
+        val declinePending = PendingIntent.getService(
+            this,
+            9092,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val kind = if (isVideo) "Incoming Synlo video call" else "Incoming Synlo voice call"
+        val notification = NotificationCompat.Builder(this, "synlo_calls_v1")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(callerName)
             .setContentText(kind)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setAutoCancel(true)
+            .setOngoing(true)
+            .setAutoCancel(false)
             .setFullScreenIntent(pendingIntent, true)
             .setContentIntent(pendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePending)
+            .addAction(android.R.drawable.ic_menu_call, "Open", pendingIntent)
             .build()
 
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(9091, notification)
     }
 
