@@ -326,6 +326,8 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uid TEXT")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT ''")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fcm_token TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS public_key TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for_all INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS seen_by TEXT DEFAULT ''")
@@ -337,6 +339,10 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''")
         if "avatar_data" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN avatar_data TEXT DEFAULT ''")
+        if "fcm_token" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN fcm_token TEXT DEFAULT ''")
+        if "public_key" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN public_key TEXT DEFAULT ''")
         msg_cols = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
         if "deleted_for" not in msg_cols:
             conn.execute("ALTER TABLE messages ADD COLUMN deleted_for TEXT DEFAULT ''")
@@ -813,6 +819,7 @@ def add_friend_chat(user_id: str, friend_username: str):
         "uid": friend["uid"] or "",
         "bio": friend["bio"] or "",
         "avatar_data": friend["avatar_data"] or "",
+        "public_key": "",
     }, None
 
 
@@ -820,7 +827,9 @@ def get_friends(user_id: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT f.friend_user_id AS friend_id, f.dm_room_code, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio, COALESCE(u.avatar_data, '') AS avatar_data
+        SELECT f.friend_user_id AS friend_id, f.dm_room_code, u.username, u.username AS display_name,
+               COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio,
+               COALESCE(u.avatar_data, '') AS avatar_data, COALESCE(u.public_key, '') AS public_key
         FROM friends f
         JOIN users u ON u.id = f.friend_user_id
         WHERE f.user_id = ?
@@ -893,7 +902,7 @@ def get_unseen_requests(user_id: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT r.sender_id, r.dm_room_code, r.updated_at, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.avatar_data, '') AS avatar_data,
+        SELECT r.sender_id, r.dm_room_code, r.updated_at, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.avatar_data, '') AS avatar_data, COALESCE(u.public_key, '') AS public_key,
                (
                    SELECT m.content FROM messages m
                    WHERE m.room_code = r.dm_room_code
@@ -1238,6 +1247,58 @@ def update_user_profile(user_id: str, new_username: str = "", bio: str = None, a
             "bio": target_bio,
             "avatar_data": target_avatar,
         }, None
+    finally:
+        conn.close()
+
+
+def save_user_public_key(user_id: str, public_key: str):
+    uid = (user_id or "").strip()
+    pk = (public_key or "").strip()
+    if not uid or not pk:
+        return
+    conn = _DB()
+    try:
+        conn.execute("UPDATE users SET public_key = ? WHERE id = ?", (pk, uid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_user_public_key(user_id: str) -> str:
+    uid = (user_id or "").strip()
+    if not uid:
+        return ""
+    conn = _DB()
+    try:
+        conn.execute("SELECT COALESCE(public_key, '') AS public_key FROM users WHERE id = ?", (uid,))
+        row = conn.cur.fetchone()
+        return (row["public_key"] or "") if row else ""
+    finally:
+        conn.close()
+
+
+def save_user_fcm_token(user_id: str, fcm_token: str):
+    uid = (user_id or "").strip()
+    tok = (fcm_token or "").strip()
+    if not uid:
+        return
+    conn = _DB()
+    try:
+        conn.execute("UPDATE users SET fcm_token = ? WHERE id = ?", (tok, uid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_user_fcm_token(user_id: str) -> str:
+    uid = (user_id or "").strip()
+    if not uid:
+        return ""
+    conn = _DB()
+    try:
+        conn.execute("SELECT COALESCE(fcm_token, '') AS fcm_token FROM users WHERE id = ?", (uid,))
+        row = conn.cur.fetchone()
+        return (row["fcm_token"] or "") if row else ""
     finally:
         conn.close()
 

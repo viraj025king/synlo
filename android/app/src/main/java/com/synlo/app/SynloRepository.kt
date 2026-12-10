@@ -1,0 +1,402 @@
+package com.synlo.app
+
+import android.content.Context
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
+import kotlinx.coroutines.flow.Flow
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+
+class SynloRepository private constructor(private val appContext: Context) {
+
+    private val db = SynloDatabase.get(appContext)
+    private val conversationDao = db.conversationDao()
+    private val messageDao = db.messageDao()
+
+    fun observeDirectConversations(): Flow<List<ConversationEntity>> =
+        conversationDao.observeDirectConversations()
+
+    fun pagedMessages(roomCode: String): Flow<PagingData<MessageEntity>> =
+        Pager(
+            config = PagingConfig(
+                pageSize = 30,
+                prefetchDistance = 12,
+                enablePlaceholders = false
+            ),
+            pagingSourceFactory = { messageDao.pagingSource(roomCode) }
+        ).flow
+
+    suspend fun getConversationByPeerId(peerId: String): ConversationEntity? =
+        conversationDao.getByPeerId(peerId)
+
+    suspend fun updatePeerPublicKey(peerId: String, publicKey: String) {
+        if (peerId.isNotBlank() && publicKey.isNotBlank()) {
+            conversationDao.updatePeerPublicKey(peerId, publicKey)
+        }
+    }
+
+    suspend fun ensureAnonConversation(roomCode: String, title: String) {
+        val existing = conversationDao.getByRoomCode(roomCode)
+        if (existing == null) {
+            conversationDao.upsert(
+                ConversationEntity(
+                    roomCode = roomCode,
+                    peerId = "",
+                    peerUsername = roomCode,
+                    peerDisplayName = title,
+                    isAnon = true,
+                    isUnseen = false
+                )
+            )
+        }
+    }
+
+    private fun decryptMessagePair(myUserId: String, msg: ChatMessage): Pair<ChatMessage, String> {
+        if (!SynloCrypto.isEncryptedEnvelope(msg.content)) {
+            return msg to ""
+        }
+        val dec = SynloCrypto.decryptEnvelope(appContext, myUserId, msg.content)
+        return if (dec != null) {
+            msg.copy(content = dec.content, imageData = dec.imageData) to msg.content
+        } else {
+            msg.copy(content = "Encrypted message (unable to decrypt on this device)") to msg.content
+        }
+    }
+
+    suspend fun syncDashboardToRoom(
+        dash: PreloadedDashboard,
+        activeRoomCode: String?,
+        readRooms: Map<String, Long>,
+        lastReadMsgIds: Map<String, String>
+    ) {
+        val myId = dash.user.id
+        val entities = mutableListOf<ConversationEntity>()
+        val activeCodes = mutableListOf<String>()
+
+        dash.friends.forEach { f ->
+            activeCodes.add(f.dmRoomCode)
+            val existingConv = conversationDao.getByRoomCode(f.dmRoomCode)
+            val rawMsgs = dash.roomMessages[f.dmRoomCode]
+            val msgs = if (rawMsgs != null) {
+                val savedLastId = lastReadMsgIds[f.dmRoomCode]
+                val lastIdx = if (!savedLastId.isNullOrBlank()) rawMsgs.indexOfLast { it.id == savedLastId } else -1
+                val normalized = rawMsgs.mapIndexed { idx, m ->
+                    val isReadByLocal = activeRoomCode == f.dmRoomCode ||
+                        (m.senderId != myId && (lastIdx >= 0 && idx <= lastIdx || readRooms.containsKey(f.dmRoomCode) && lastIdx < 0))
+                    val resolvedState = if (isReadByLocal || m.deliveryState == DeliveryState.SEEN) {
+                        DeliveryState.SEEN
+                    } else {
+                        m.deliveryState
+                    }
+                    val (decMsg, rawCipher) = decryptMessagePair(myId, m)
+                    decMsg.copy(deliveryState = resolvedState).toEntity(indexHint = idx.toLong(), ciphertext = rawCipher)
+                }
+                if (normalized.isNotEmpty()) {
+                    messageDao.upsertAll(normalized)
+                }
+                normalized
+            } else {
+                messageDao.getMessagesForRoom(f.dmRoomCode)
+            }
+
+            val lastMsg = msgs.lastOrNull()
+            val unreadCount = if (activeRoomCode == f.dmRoomCode) {
+                0
+            } else {
+                msgs.count { it.senderId != myId && !it.deletedForAll && it.status != "READ" }
+            }
+
+            entities.add(
+                ConversationEntity(
+                    roomCode = f.dmRoomCode,
+                    peerId = f.friendId,
+                    peerUsername = f.username,
+                    peerDisplayName = f.displayName,
+                    peerUid = f.uid,
+                    peerBio = f.bio,
+                    peerAvatarData = f.avatarData,
+                    lastMessage = previewForEntity(lastMsg, f.username),
+                    lastMessageSenderId = lastMsg?.senderId.orEmpty(),
+                    lastMessageState = lastMsg?.status ?: "DELIVERED",
+                    lastTimestamp = lastMsg?.timestamp ?: existingConv?.lastTimestamp ?: 0L,
+                    lastCreatedAtIso = lastMsg?.createdAt ?: existingConv?.lastCreatedAtIso.orEmpty(),
+                    unreadCount = unreadCount,
+                    isAnon = false,
+                    isUnseen = false,
+                    peerPublicKey = f.publicKey.ifBlank { existingConv?.peerPublicKey.orEmpty() }
+                )
+            )
+        }
+
+        if (entities.isNotEmpty()) {
+            conversationDao.upsertAll(entities)
+        }
+        if (activeCodes.isNotEmpty()) {
+            conversationDao.deleteRemovedDirectConversations(activeCodes)
+        } else {
+            conversationDao.deleteRemovedDirectConversations(listOf("__NONE__"))
+        }
+    }
+
+    suspend fun syncRoomMessagesFromServer(
+        roomCode: String,
+        fresh: List<ChatMessage>,
+        myId: String,
+        isActiveRoom: Boolean
+    ) {
+        val existingList = messageDao.getMessagesForRoom(roomCode).associateBy { it.id }
+        val entities = fresh.mapIndexed { idx, serverMsg ->
+            val prev = existingList[serverMsg.id]
+            val isSeen = isActiveRoom && serverMsg.senderId != myId ||
+                serverMsg.deliveryState == DeliveryState.SEEN ||
+                prev?.status == "READ"
+            val finalState = if (isSeen) DeliveryState.SEEN else serverMsg.deliveryState
+            val (decMsg, rawCipher) = decryptMessagePair(myId, serverMsg)
+            decMsg.copy(deliveryState = finalState).toEntity(indexHint = idx.toLong(), ciphertext = rawCipher)
+        }
+        if (entities.isNotEmpty()) {
+            messageDao.upsertAll(entities)
+        }
+        val last = entities.lastOrNull() ?: messageDao.getLatestMessage(roomCode)
+        val conv = conversationDao.getByRoomCode(roomCode)
+        if (conv != null && last != null) {
+            val unread = if (isActiveRoom) 0 else entities.count { it.senderId != myId && !it.deletedForAll && it.status != "READ" }
+            conversationDao.upsert(
+                conv.copy(
+                    lastMessage = previewForEntity(last, conv.peerUsername),
+                    lastMessageSenderId = last.senderId,
+                    lastMessageState = last.status,
+                    lastTimestamp = last.timestamp,
+                    lastCreatedAtIso = last.createdAt,
+                    unreadCount = unread
+                )
+            )
+        }
+    }
+
+    suspend fun insertOptimisticOutgoing(
+        id: String,
+        roomCode: String,
+        senderId: String,
+        senderName: String,
+        content: String,
+        ciphertext: String,
+        imageData: String,
+        createdAt: String,
+        nonce: String
+    ) {
+        val now = System.currentTimeMillis()
+        val entity = MessageEntity(
+            id = id,
+            conversationId = roomCode,
+            senderId = senderId,
+            senderName = senderName,
+            content = content,
+            ciphertext = ciphertext,
+            imageData = imageData,
+            createdAt = createdAt,
+            timestamp = now,
+            status = "SENDING",
+            clientNonce = nonce,
+            deletedForAll = false,
+            serverSeq = now
+        )
+        messageDao.upsert(entity)
+        conversationDao.updateOnMessage(
+            roomCode = roomCode,
+            lastMessage = previewForEntity(entity, senderName),
+            senderId = senderId,
+            state = "SENDING",
+            ts = now,
+            iso = createdAt,
+            incrementUnread = 0
+        )
+    }
+
+    suspend fun recordIncomingWsMessage(
+        roomCode: String,
+        incoming: ChatMessage,
+        myId: String,
+        isActiveRoom: Boolean,
+        onlineCount: Int,
+        ciphertext: String = ""
+    ) {
+        val isMine = incoming.senderId == myId
+        val resolvedStatus = when {
+            !isMine && isActiveRoom -> "READ"
+            !isMine -> "DELIVERED"
+            incoming.deliveryState == DeliveryState.SEEN -> "READ"
+            isMine && onlineCount > 1 -> "READ"
+            else -> "DELIVERED"
+        }
+        val (decMsg, rawCipher) = decryptMessagePair(myId, incoming)
+        val effectiveCipher = ciphertext.ifBlank { rawCipher }
+        if (isMine) {
+            if (decMsg.clientNonce.isNotBlank()) {
+                messageDao.deleteOptimisticByNonce(roomCode, decMsg.clientNonce)
+            }
+            messageDao.deleteOptimisticByContent(roomCode, myId, decMsg.content, decMsg.imageData)
+        }
+        val entity = decMsg.toEntity(statusOverride = resolvedStatus, ciphertext = effectiveCipher)
+        messageDao.upsert(entity)
+        val conv = conversationDao.getByRoomCode(roomCode)
+        val preview = previewForEntity(entity, conv?.peerUsername ?: incoming.senderName)
+        conversationDao.updateOnMessage(
+            roomCode = roomCode,
+            lastMessage = preview,
+            senderId = incoming.senderId,
+            state = resolvedStatus,
+            ts = entity.timestamp,
+            iso = incoming.createdAt,
+            incrementUnread = if (!isMine && !isActiveRoom) 1 else 0
+        )
+    }
+
+    suspend fun recordBackgroundPushAlert(alert: IncomingDmAlert, myId: String) {
+        val existing = conversationDao.getByRoomCode(alert.roomCode)
+        val now = parseIsoToEpochMs(alert.createdAt).takeIf { it > 0L } ?: System.currentTimeMillis()
+        val msgId = alert.messageId.ifBlank { "push_$now" }
+        val entity = MessageEntity(
+            id = msgId,
+            conversationId = alert.roomCode,
+            senderId = alert.senderId,
+            senderName = alert.senderName,
+            content = alert.preview,
+            imageData = "",
+            createdAt = alert.createdAt.ifBlank { java.time.Instant.now().toString() },
+            timestamp = now,
+            status = "DELIVERED",
+            serverSeq = alert.messageId.toLongOrNull() ?: now
+        )
+        messageDao.upsert(entity)
+        if (existing != null) {
+            conversationDao.updateOnMessage(
+                roomCode = alert.roomCode,
+                lastMessage = alert.preview.ifBlank { "New message" },
+                senderId = alert.senderId,
+                state = "DELIVERED",
+                ts = now,
+                iso = entity.createdAt,
+                incrementUnread = if (alert.senderId != myId) 1 else 0
+            )
+        }
+    }
+
+    suspend fun markRoomRead(roomCode: String, myId: String) {
+        conversationDao.markConversationRead(roomCode)
+        if (myId.isNotBlank()) {
+            messageDao.markIncomingRead(roomCode, myId)
+        }
+    }
+
+    suspend fun markOutgoingSeen(roomCode: String, myId: String) {
+        if (myId.isNotBlank()) {
+            messageDao.markOutgoingRead(roomCode, myId)
+            val conv = conversationDao.getByRoomCode(roomCode)
+            if (conv != null && conv.lastMessageSenderId == myId) {
+                conversationDao.upsert(conv.copy(lastMessageState = "READ"))
+            }
+        }
+    }
+
+    suspend fun markDeleted(messageId: String, mode: String, roomCode: String) {
+        if (mode == "all") {
+            messageDao.markDeletedForAll(messageId)
+        } else {
+            messageDao.deleteById(messageId)
+        }
+        val latest = messageDao.getLatestMessage(roomCode)
+        val conv = conversationDao.getByRoomCode(roomCode)
+        if (conv != null) {
+            conversationDao.upsert(
+                conv.copy(
+                    lastMessage = previewForEntity(latest, conv.peerUsername),
+                    lastMessageSenderId = latest?.senderId.orEmpty(),
+                    lastMessageState = latest?.status ?: "DELIVERED",
+                    lastTimestamp = latest?.timestamp ?: conv.lastTimestamp,
+                    lastCreatedAtIso = latest?.createdAt ?: conv.lastCreatedAtIso
+                )
+            )
+        }
+    }
+
+    suspend fun clearSession() {
+        messageDao.clearAll()
+        conversationDao.clearAll()
+    }
+
+    private fun previewForEntity(msg: MessageEntity?, fallbackUsername: String): String = when {
+        msg == null -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
+        msg.deletedForAll -> "This message was deleted"
+        msg.content.isNotBlank() -> msg.content
+        msg.imageData.isNotBlank() -> "Photo"
+        else -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
+    }
+
+    companion object {
+        @Volatile
+        private var instance: SynloRepository? = null
+
+        fun get(context: Context): SynloRepository {
+            return instance ?: synchronized(this) {
+                instance ?: SynloRepository(context.applicationContext).also { instance = it }
+            }
+        }
+
+        fun statusToDeliveryState(status: String): DeliveryState = when (status) {
+            "SENDING" -> DeliveryState.SENT
+            "READ" -> DeliveryState.SEEN
+            else -> DeliveryState.DELIVERED
+        }
+
+        fun parseIsoToEpochMs(raw: String): Long {
+            val clean = raw.trim()
+            if (clean.isEmpty()) return 0L
+            val normalized = clean
+                .replace(" ", "T")
+                .replace(Regex("\\.\\d+"), "")
+                .replace("+00:00", "Z")
+                .let { if (it.contains("T") && !it.endsWith("Z") && !Regex("[+-]\\d{2}:\\d{2}$").containsMatchIn(it)) "${it}Z" else it }
+            return try {
+                val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                parser.parse(normalized)?.time ?: 0L
+            } catch (_: Exception) {
+                0L
+            }
+        }
+    }
+}
+
+private fun ChatMessage.toEntity(
+    indexHint: Long = 0L,
+    statusOverride: String? = null,
+    ciphertext: String = ""
+): MessageEntity {
+    val parsedTs = SynloRepository.parseIsoToEpochMs(createdAt)
+        .takeIf { it > 0L } ?: System.currentTimeMillis()
+    val seq = id.toLongOrNull() ?: (parsedTs + indexHint)
+    val mappedStatus = statusOverride ?: when (deliveryState) {
+        DeliveryState.SENT -> "SENDING"
+        DeliveryState.SEEN -> "READ"
+        DeliveryState.DELIVERED -> "DELIVERED"
+    }
+    return MessageEntity(
+        id = id,
+        conversationId = roomCode,
+        senderId = senderId,
+        senderName = senderName,
+        content = content,
+        ciphertext = ciphertext,
+        imageData = imageData,
+        createdAt = createdAt,
+        timestamp = parsedTs,
+        status = mappedStatus,
+        clientNonce = clientNonce,
+        deletedForAll = deletedForAll,
+        serverSeq = seq
+    )
+}

@@ -31,6 +31,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
 import android.util.LruCache
+import androidx.paging.compose.collectAsLazyPagingItems
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
@@ -130,8 +131,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import android.content.Intent
-import android.provider.Settings
-import androidx.core.content.FileProvider
 
 private data class NotificationNavTarget(
     val openRoomCode: String = "",
@@ -676,6 +675,12 @@ private fun SynloMobileApp(
                 notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
             SynloNotificationService.start(context, uid, token)
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val pubKey = SynloCrypto.getOrCreatePublicKey(context, uid)
+                if (pubKey.isNotBlank()) {
+                    SynloApi.uploadPublicKey(token, pubKey)
+                }
+            }
         }
     }
     var unseen by remember { mutableStateOf<List<UnseenItem>>(emptyList()) }
@@ -713,6 +718,8 @@ private fun SynloMobileApp(
         ed.apply()
     }
     val callManager = remember { SynloCallHolder.get(context.applicationContext) }
+    val repository = remember { SynloRepository.get(context.applicationContext) }
+    val roomConversations by repository.observeDirectConversations().collectAsState(initial = emptyList())
     var pendingCallRequest by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     val callPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
@@ -737,7 +744,7 @@ private fun SynloMobileApp(
     }
 
     fun requestCallStart(targetId: String, targetName: String, isVideo: Boolean) {
-        if (targetId != "__ACCEPT__" && callManager.phase != CallPhase.IDLE) {
+        if (targetId != "__ACCEPT__" && callManager.phase != CallPhase.IDLE && callManager.phase != CallPhase.ENDED) {
             android.widget.Toast.makeText(context, "A call is already in progress", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -769,31 +776,6 @@ private fun SynloMobileApp(
     var onlineCount by remember { mutableIntStateOf(1) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var downloadingUpdate by remember { mutableStateOf(false) }
-    var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
-    var updateError by remember { mutableStateOf<String?>(null) }
-
-    fun triggerApkInstall(apkFile: java.io.File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-            updateError = "Enable 'Allow from this source' for Synlo, then tap Update & Install again."
-            val permIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(permIntent)
-            return
-        }
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(installIntent)
-    }
 
     LaunchedEffect(Unit) {
         availableUpdate = SynloApi.checkForAppUpdate(BuildConfig.VERSION_NAME)
@@ -820,6 +802,9 @@ private fun SynloMobileApp(
             .remove("read_msg_ids_json")
             .remove("seen_push_keys")
             .apply()
+        scope.launch {
+            repository.clearSession()
+        }
     }
 
     var addingFriend by remember { mutableStateOf(false) }
@@ -835,9 +820,11 @@ private fun SynloMobileApp(
     }
 
     LaunchedEffect(user?.id) {
-        if (user?.id.isNullOrBlank()) return@LaunchedEffect
+        val myUid = user?.id.orEmpty()
+        if (myUid.isBlank()) return@LaunchedEffect
         SynloLiveBus.incomingDm.collect { alert ->
             if (activeChat?.code != alert.roomCode) {
+                repository.recordBackgroundPushAlert(alert, myUid)
                 val existing = preloadedChats[alert.roomCode].orEmpty()
                 val alreadyPresent = existing.takeLast(5).any {
                     (alert.messageId.isNotBlank() && it.id == alert.messageId) ||
@@ -890,6 +877,14 @@ private fun SynloMobileApp(
                 }
             }
         }
+        scope.launch {
+            repository.syncDashboardToRoom(
+                dash = dash,
+                activeRoomCode = activeChat?.code,
+                readRooms = locallyReadRooms.toMap(),
+                lastReadMsgIds = lastReadMsgIds.toMap()
+            )
+        }
     }
 
     fun sendReadReceipt(ws: WebSocket?, myUserId: String) {
@@ -926,11 +921,30 @@ private fun SynloMobileApp(
         val myCurrentId = if (target.isAnon) anonId else user?.id.orEmpty()
 
         scope.launch {
+            if (target.isAnon) {
+                repository.ensureAnonConversation(target.code, target.title)
+            } else if (!target.senderId.isNullOrBlank()) {
+                val peerId = target.senderId
+                val cachedPk = repository.getConversationByPeerId(peerId)?.peerPublicKey.orEmpty()
+                if (cachedPk.isBlank() && token.isNotBlank()) {
+                    val fetchedPk = SynloApi.fetchPeerPublicKey(token, peerId)
+                    if (fetchedPk.isNotBlank()) {
+                        repository.updatePeerPublicKey(peerId, fetchedPk)
+                    }
+                }
+            }
+            repository.markRoomRead(target.code, myCurrentId)
             try {
                 val fresh = SynloApi.fetchMessages(
                     roomCode = target.code,
                     token = if (target.isAnon) "" else token,
                     viewerId = myCurrentId
+                )
+                repository.syncRoomMessagesFromServer(
+                    roomCode = target.code,
+                    fresh = fresh,
+                    myId = myCurrentId,
+                    isActiveRoom = activeChat?.code == target.code
                 )
                 if (activeChat?.code == target.code) {
                     val optimisticPending = messages.filter {
@@ -967,11 +981,20 @@ private fun SynloMobileApp(
                 onOpen = {
                     scope.launch {
                         sendReadReceipt(socketHolder, myCurrentId)
+                        repository.markRoomRead(target.code, myCurrentId)
                     }
                 },
                 onMessage = { incoming ->
                     scope.launch {
-                        if (activeChat?.code == target.code) {
+                        val isActive = activeChat?.code == target.code
+                        repository.recordIncomingWsMessage(
+                            roomCode = target.code,
+                            incoming = incoming,
+                            myId = myCurrentId,
+                            isActiveRoom = isActive,
+                            onlineCount = onlineCount
+                        )
+                        if (isActive) {
                             val isMine = incoming.senderId == myCurrentId
                             val resolvedState = when {
                                 !isMine -> DeliveryState.SEEN
@@ -1011,6 +1034,7 @@ private fun SynloMobileApp(
                             onlineCount = count
                             if (count > 1) {
                                 sendReadReceipt(socketHolder, myCurrentId)
+                                repository.markOutgoingSeen(target.code, myCurrentId)
                                 val markedSeen = messages.map { m ->
                                     if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
                                         m.copy(deliveryState = DeliveryState.SEEN)
@@ -1027,6 +1051,7 @@ private fun SynloMobileApp(
                 onSeenReceipt = { readerId ->
                     scope.launch {
                         if (activeChat?.code == target.code && readerId != myCurrentId) {
+                            repository.markOutgoingSeen(target.code, myCurrentId)
                             val markedSeen = messages.map { m ->
                                 if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
                                     m.copy(deliveryState = DeliveryState.SEEN)
@@ -1041,6 +1066,7 @@ private fun SynloMobileApp(
                 },
                 onMessageDeleted = { deletedId ->
                     scope.launch {
+                        repository.markDeleted(deletedId, "all", target.code)
                         if (activeChat?.code == target.code) {
                             val updated = messages.map { m ->
                                 if (m.id == deletedId) {
@@ -1171,6 +1197,12 @@ private fun SynloMobileApp(
                 }
                 friends = dash.friends
                 unseen = dash.unseen
+                repository.syncDashboardToRoom(
+                    dash = dash,
+                    activeRoomCode = activeChat?.code,
+                    readRooms = locallyReadRooms.toMap(),
+                    lastReadMsgIds = lastReadMsgIds.toMap()
+                )
                 dash.roomMessages.forEach { (code, msgs) ->
                     if (activeChat?.code != code) {
                         val myDashId = user?.id.orEmpty()
@@ -1235,10 +1267,13 @@ private fun SynloMobileApp(
                                 activeChat = null
                                     CurrentForegroundRoom.activeRoomCode = null
                             }
+                            val pagedMessagesFlow = remember(currentTarget.code) {
+                                repository.pagedMessages(currentTarget.code)
+                            }
                             ChatScreen(
                                 target = currentTarget,
                                 myId = myId,
-                                messages = messages,
+                                pagedMessagesFlow = pagedMessagesFlow,
                                 onlineCount = onlineCount,
                                 unseenBusy = unseenBusy,
                                 onToast = { statusMessage = it },
@@ -1256,6 +1291,9 @@ private fun SynloMobileApp(
                                     }
                                     messages = updated
                                     preloadedChats[currentTarget.code] = updated
+                                    scope.launch {
+                                        repository.markDeleted(msg.id, mode, currentTarget.code)
+                                    }
                                     if (!msg.id.startsWith("local_")) {
                                         scope.launch {
                                             val ok = SynloApi.deleteMessage(
@@ -1279,7 +1317,8 @@ private fun SynloMobileApp(
                                 onSend = { text, imageData ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     val nonce = UUID.randomUUID().toString()
-                                    // 1. Append immediately with single tick (SENT) just like WhatsApp
+                                    val clockNow = currentClockHHmm()
+                                    // 1. Append immediately to Room + memory with single tick (SENT)
                                     val optimisticMsg = ChatMessage(
                                         id = "local_$nonce",
                                         roomCode = currentTarget.code,
@@ -1287,23 +1326,68 @@ private fun SynloMobileApp(
                                         senderName = myName,
                                         content = text,
                                         imageData = imageData,
-                                        createdAt = currentClockHHmm(),
+                                        createdAt = clockNow,
                                         deliveryState = DeliveryState.SENT,
                                         clientNonce = nonce
                                     )
                                     val updated = messages + optimisticMsg
                                     messages = updated
                                     preloadedChats[currentTarget.code] = updated
+                                    scope.launch {
+                                        var wireContent = text
+                                        var wireImage = imageData
+                                        var cipherForRoom = ""
+                                        if (!currentTarget.isAnon && !currentTarget.senderId.isNullOrBlank()) {
+                                            val peerId = currentTarget.senderId
+                                            var peerKey = friends.find { it.friendId == peerId }?.publicKey.orEmpty()
+                                            if (peerKey.isBlank()) {
+                                                peerKey = repository.getConversationByPeerId(peerId)?.peerPublicKey.orEmpty()
+                                            }
+                                            if (peerKey.isBlank() && token.isNotBlank()) {
+                                                peerKey = SynloApi.fetchPeerPublicKey(token, peerId)
+                                                if (peerKey.isNotBlank()) {
+                                                    repository.updatePeerPublicKey(peerId, peerKey)
+                                                }
+                                            }
+                                            if (peerKey.isNotBlank()) {
+                                                val encrypted = withContext(Dispatchers.Default) {
+                                                    SynloCrypto.encryptForPeerAndSelf(
+                                                        context = context,
+                                                        myUserId = myId,
+                                                        peerPublicKeyEncoded = peerKey,
+                                                        plaintext = text,
+                                                        imageData = imageData
+                                                    )
+                                                }
+                                                if (!encrypted.isNullOrBlank()) {
+                                                    wireContent = encrypted
+                                                    wireImage = ""
+                                                    cipherForRoom = encrypted
+                                                }
+                                            }
+                                        }
+                                        repository.insertOptimisticOutgoing(
+                                            id = optimisticMsg.id,
+                                            roomCode = currentTarget.code,
+                                            senderId = myId,
+                                            senderName = myName,
+                                            content = text,
+                                            ciphertext = cipherForRoom,
+                                            imageData = imageData,
+                                            createdAt = clockNow,
+                                            nonce = nonce
+                                        )
 
-                                    // 2. Transmit over WebSocket; server echo upgrades it to double tick / purple seen
-                                    val payload = JSONObject()
-                                        .put("type", "message")
-                                        .put("content", text)
-                                        .put("image_data", imageData)
-                                        .put("client_nonce", nonce)
-                                    val sentOk = wsRef?.send(payload.toString()) ?: false
-                                    if (!sentOk) {
-                                        statusMessage = "Connection interrupted — message queued locally"
+                                        // 2. Transmit encrypted envelope (or fallback) over WebSocket
+                                        val payload = JSONObject()
+                                            .put("type", "message")
+                                            .put("content", wireContent)
+                                            .put("image_data", wireImage)
+                                            .put("client_nonce", nonce)
+                                        val sentOk = wsRef?.send(payload.toString()) ?: false
+                                        if (!sentOk) {
+                                            statusMessage = "Connection interrupted — message queued locally"
+                                        }
                                     }
                                 },
                                 onStartCall = { isVideo ->
@@ -1362,7 +1446,7 @@ private fun SynloMobileApp(
 
     if (availableUpdate != null) {
         val upd = availableUpdate!!
-        Dialog(onDismissRequest = { if (!downloadingUpdate) availableUpdate = null }) {
+        Dialog(onDismissRequest = { availableUpdate = null }) {
             Surface(
                 color = BgCard,
                 shape = RoundedCornerShape(26.dp),
@@ -1381,7 +1465,7 @@ private fun SynloMobileApp(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "You are on v${BuildConfig.VERSION_NAME}. Update directly inside Synlo:",
+                        text = "You are on v${BuildConfig.VERSION_NAME}. Download the latest release from GitHub:",
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
@@ -1397,58 +1481,34 @@ private fun SynloMobileApp(
                             modifier = Modifier.padding(12.dp)
                         )
                     }
-                    if (downloadingUpdate) {
-                        LinearProgressIndicator(
-                            progress = { updateDownloadProgress },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(99.dp)),
-                            color = CyanNeon
-                        )
-                        Text(
-                            text = "Downloading update... ${(updateDownloadProgress * 100).toInt()}%",
-                            color = CyanNeon,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                    if (updateError != null) {
-                        Text(text = updateError!!, color = Color(0xFFF87171), fontSize = 12.sp)
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (!downloadingUpdate) {
-                            OutlinedButton(
-                                onClick = { availableUpdate = null },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("Later", color = TextSecondary)
-                            }
+                        OutlinedButton(
+                            onClick = { availableUpdate = null },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Later", color = TextSecondary)
                         }
                         Button(
-                            enabled = !downloadingUpdate,
                             onClick = {
-                                downloadingUpdate = true
-                                updateDownloadProgress = 0f
-                                updateError = null
-                                scope.launch {
-                                    try {
-                                        val file = SynloApi.downloadUpdateApk(context, upd.apkDownloadUrl) { prog ->
-                                            updateDownloadProgress = prog
-                                        }
-                                        downloadingUpdate = false
-                                        triggerApkInstall(file)
-                                    } catch (e: Exception) {
-                                        downloadingUpdate = false
-                                        updateError = e.message ?: "Update failed"
-                                    }
+                                availableUpdate = null
+                                runCatching {
+                                    val browserIntent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse(upd.releaseHtmlUrl)
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(browserIntent)
+                                }.onFailure {
+                                    statusMessage = "Could not open release page"
                                 }
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text(if (downloadingUpdate) "Downloading..." else "Update & Install")
+                            Text("Download Update")
                         }
                     }
                 }
@@ -1463,6 +1523,7 @@ private fun SynloMobileApp(
                                 user = currentUser,
                                 friends = friends,
                                 unseen = unseen,
+                                roomConversations = roomConversations,
                                 preloadedChats = preloadedChats,
                                 addingFriend = addingFriend,
                                 openingAnon = openingAnonInbox,
@@ -2303,6 +2364,7 @@ private fun InboxScreen(
     user: UserProfile,
     friends: List<FriendItem>,
     unseen: List<UnseenItem>,
+    roomConversations: List<ConversationEntity>,
     preloadedChats: Map<String, List<ChatMessage>>,
     addingFriend: Boolean,
     openingAnon: Boolean,
@@ -3089,16 +3151,21 @@ private fun InboxScreen(
                 }
             }
 
+            val convByRoom = roomConversations.associateBy { it.roomCode }
             val unreadCountByRoom = filteredFriends.associate { friend ->
-                val msgs = preloadedChats[friend.dmRoomCode].orEmpty()
-                val count = msgs.count { m ->
-                    m.senderId != user.id && !m.deletedForAll && m.deliveryState != DeliveryState.SEEN
+                val conv = convByRoom[friend.dmRoomCode]
+                val count = conv?.unreadCount ?: run {
+                    val msgs = preloadedChats[friend.dmRoomCode].orEmpty()
+                    msgs.count { m ->
+                        m.senderId != user.id && !m.deletedForAll && m.deliveryState != DeliveryState.SEEN
+                    }
                 }
                 friend.dmRoomCode to count
             }
             val unreadChatsTotal = unreadCountByRoom.values.count { it > 0 }
             val sortedFriends = filteredFriends.sortedWith(
                 compareByDescending<FriendItem> { (unreadCountByRoom[it.dmRoomCode] ?: 0) > 0 }
+                    .thenByDescending { convByRoom[it.dmRoomCode]?.lastTimestamp ?: 0L }
                     .thenByDescending { preloadedChats[it.dmRoomCode]?.lastOrNull()?.createdAt.orEmpty() }
             )
 
@@ -3170,13 +3237,22 @@ private fun InboxScreen(
                 items(sortedFriends, key = { it.friendId }) { f ->
                     val unreadMsgsCount = unreadCountByRoom[f.dmRoomCode] ?: 0
                     val hasUnread = unreadMsgsCount > 0
+                    val conv = convByRoom[f.dmRoomCode]
                     val lastCachedMsg = preloadedChats[f.dmRoomCode]?.lastOrNull()
                     val previewSubtitle = when {
+                        conv != null && conv.lastMessage.isNotBlank() -> conv.lastMessage
                         lastCachedMsg == null -> "@${f.username}"
                         lastCachedMsg.deletedForAll -> "This message was deleted"
                         lastCachedMsg.content.isNotBlank() -> lastCachedMsg.content
                         lastCachedMsg.imageData.isNotBlank() -> "Photo"
                         else -> "@${f.username}"
+                    }
+                    val lastSenderId = conv?.lastMessageSenderId?.ifBlank { lastCachedMsg?.senderId.orEmpty() }
+                        ?: lastCachedMsg?.senderId.orEmpty()
+                    val lastTickState = when {
+                        conv != null && conv.lastMessageSenderId.isNotBlank() ->
+                            SynloRepository.statusToDeliveryState(conv.lastMessageState)
+                        else -> lastCachedMsg?.deliveryState ?: DeliveryState.DELIVERED
                     }
                     Surface(
                         color = if (hasUnread) BgElevated else BgCard,
@@ -3218,8 +3294,8 @@ private fun InboxScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    if (lastCachedMsg != null && lastCachedMsg.senderId == user.id) {
-                                        MessageTicksIcon(state = lastCachedMsg.deliveryState)
+                                    if (lastSenderId == user.id) {
+                                        MessageTicksIcon(state = lastTickState)
                                     }
                                     Text(
                                         text = previewSubtitle,
@@ -3342,7 +3418,7 @@ private fun InboxScreen(
 private fun ChatScreen(
     target: ActiveChatTarget,
     myId: String,
-    messages: List<ChatMessage>,
+    pagedMessagesFlow: kotlinx.coroutines.flow.Flow<androidx.paging.PagingData<MessageEntity>>,
     onlineCount: Int,
     unseenBusy: Boolean,
     onToast: (String) -> Unit,
@@ -3355,6 +3431,7 @@ private fun ChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val pagedItems = pagedMessagesFlow.collectAsLazyPagingItems()
     var inputText by remember { mutableStateOf("") }
     var pendingImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewImageBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -3374,20 +3451,16 @@ private fun ChatScreen(
 
     val isAtBottom by remember {
         derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            messages.isEmpty() || lastVisible >= messages.size - 2
+            pagedItems.itemCount == 0 || listState.firstVisibleItemIndex <= 1
         }
     }
 
-    val lastMsgId = messages.lastOrNull()?.id.orEmpty()
-    val openedAtMs = remember(target.code) { System.currentTimeMillis() }
-    var initialAnchorPending by remember(target.code) { mutableStateOf(true) }
+    val newestMsgId = if (pagedItems.itemCount > 0) pagedItems.peek(0)?.id.orEmpty() else ""
     var hasUserScrolledUp by remember(target.code) { mutableStateOf(false) }
 
     LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
         if (listState.isScrollInProgress && !isAtBottom) {
             hasUserScrolledUp = true
-            initialAnchorPending = false
         } else if (isAtBottom) {
             hasUserScrolledUp = false
         }
@@ -3395,22 +3468,16 @@ private fun ChatScreen(
 
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx > 0 && messages.isNotEmpty() && !hasUserScrolledUp) {
+        if (imeBottomPx > 0 && pagedItems.itemCount > 0 && !hasUserScrolledUp) {
             androidx.compose.runtime.withFrameNanos { }
-            listState.scrollToItem(messages.lastIndex, scrollOffset = Int.MAX_VALUE)
+            listState.scrollToItem(0)
         }
     }
 
-    LaunchedEffect(target.code, messages.size, lastMsgId) {
-        if (messages.isNotEmpty()) {
+    LaunchedEffect(target.code, pagedItems.itemCount, newestMsgId) {
+        if (pagedItems.itemCount > 0 && isAtBottom) {
             androidx.compose.runtime.withFrameNanos { }
-            val withinInitialLoad = (System.currentTimeMillis() - openedAtMs) < 3500L
-            if (initialAnchorPending || (withinInitialLoad && !hasUserScrolledUp)) {
-                listState.scrollToItem(messages.lastIndex, scrollOffset = Int.MAX_VALUE)
-                initialAnchorPending = false
-            } else if (isAtBottom) {
-                listState.animateScrollToItem(messages.lastIndex)
-            }
+            listState.animateScrollToItem(0)
         }
     }
 
@@ -3839,6 +3906,7 @@ private fun ChatScreen(
 
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -3846,7 +3914,7 @@ private fun ChatScreen(
                 contentPadding = PaddingValues(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (messages.isEmpty()) {
+                if (pagedItems.itemCount == 0) {
                     item {
                         Box(
                             modifier = Modifier
@@ -3869,7 +3937,23 @@ private fun ChatScreen(
                         }
                     }
                 }
-                items(messages, key = { it.id }) { m ->
+                items(
+                    count = pagedItems.itemCount,
+                    key = { idx -> pagedItems.peek(idx)?.id ?: "ph_$idx" }
+                ) { idx ->
+                    val entity = pagedItems[idx] ?: return@items
+                    val m = ChatMessage(
+                        id = entity.id,
+                        roomCode = entity.conversationId,
+                        senderId = entity.senderId,
+                        senderName = entity.senderName,
+                        content = entity.content,
+                        imageData = entity.imageData,
+                        createdAt = entity.createdAt,
+                        deliveryState = SynloRepository.statusToDeliveryState(entity.status),
+                        clientNonce = entity.clientNonce,
+                        deletedForAll = entity.deletedForAll
+                    )
                     val isSent = m.senderId == myId
                     val bubbleShape = if (isSent) {
                         RoundedCornerShape(20.dp, 20.dp, 5.dp, 20.dp)
@@ -4137,7 +4221,7 @@ private fun ChatScreen(
         }
 
         AnimatedVisibility(
-            visible = !isAtBottom && messages.isNotEmpty(),
+            visible = !isAtBottom && pagedItems.itemCount > 0,
             enter = scaleIn(tween(180)) + fadeIn(tween(180)),
             exit = scaleOut(tween(150)) + fadeOut(tween(150)),
             modifier = Modifier
@@ -4151,8 +4235,8 @@ private fun ChatScreen(
                     .border(1.dp, BorderGlow, RoundedCornerShape(99.dp))
                     .bouncyClick {
                         scope.launch {
-                            if (messages.isNotEmpty()) {
-                                listState.animateScrollToItem(messages.size - 1)
+                            if (pagedItems.itemCount > 0) {
+                                listState.animateScrollToItem(0)
                             }
                         }
                     }
@@ -4479,10 +4563,11 @@ private fun SynloCallOverlay(
     }
 
     val liveStatusText = when (callManager.phase) {
-        CallPhase.OUTGOING_CALLING -> "Calling..."
-        CallPhase.OUTGOING_RINGING -> "Ringing..."
+        CallPhase.OUTGOING_RINGING -> if (callManager.isPeerDeviceRinging) "Ringing..." else "Calling..."
         CallPhase.INCOMING_RINGING -> if (callManager.isVideoCall) "Synlo video call" else "Synlo voice call"
+        CallPhase.CONNECTING -> "Connecting..."
         CallPhase.CONNECTED -> timerText
+        CallPhase.ENDED -> "Call ended"
         CallPhase.IDLE -> ""
     }
 

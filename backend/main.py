@@ -1,13 +1,15 @@
-﻿import json
+﻿import asyncio
+import json
+import os
 import random
 import secrets
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, ORJSONResponse
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -16,14 +18,15 @@ import database as db
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR.parent / "web"
 
-app = FastAPI(title="Synlo", version="4.6.0")
+app = FastAPI(title="Synlo", version="5.0.0", default_response_class=ORJSONResponse)
 
 @app.exception_handler(Exception)
 async def unhandled_json_exception_handler(request, exc):
     print("UNHANDLED API ERROR:", repr(exc))
-    return JSONResponse(status_code=500, content={"detail": f"Server error: {str(exc)}"})
+    return ORJSONResponse(status_code=500, content={"detail": f"Server error: {str(exc)}"})
 
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -60,6 +63,64 @@ class ProfileUpdateRequest(BaseModel):
     username: str = ""
     bio: Optional[str] = None
     avatar_data: Optional[str] = None
+
+
+class FcmTokenRequest(BaseModel):
+    fcm_token: str = ""
+
+
+class UserKeyRequest(BaseModel):
+    public_key: str = ""
+
+
+_firebase_ready = False
+
+
+def _ensure_firebase_ready() -> bool:
+    global _firebase_ready
+    if _firebase_ready:
+        return True
+    raw_sa = (os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON") or "").strip()
+    if not raw_sa:
+        return False
+    try:
+        import firebase_admin
+        from firebase_admin import credentials
+
+        if not firebase_admin._apps:
+            if raw_sa.startswith("{"):
+                cred = credentials.Certificate(json.loads(raw_sa))
+            else:
+                cred = credentials.Certificate(raw_sa)
+            firebase_admin.initialize_app(cred)
+        _firebase_ready = True
+        return True
+    except Exception as exc:
+        print("FIREBASE INIT ERROR:", repr(exc))
+        return False
+
+
+def _send_fcm_sync(target_token: str, data: dict):
+    if not target_token or not _ensure_firebase_ready():
+        return
+    try:
+        from firebase_admin import messaging
+
+        str_data = {str(k): str(v) for k, v in data.items() if v is not None}
+        msg = messaging.Message(
+            token=target_token,
+            data=str_data,
+            android=messaging.AndroidConfig(priority="high"),
+        )
+        messaging.send(msg)
+    except Exception as exc:
+        print("FCM SEND ERROR:", repr(exc))
+
+
+async def send_fcm_high_priority(target_user_id: str, data: dict):
+    tok = db.get_user_fcm_token(target_user_id)
+    if tok:
+        await asyncio.to_thread(_send_fcm_sync, tok, data)
 
 class AddFriendRequest(BaseModel):
     username: str
@@ -162,6 +223,26 @@ def health():
     return {"status": "ok", "service": "synlo", "storage": "postgres" if db.USE_PG else "sqlite"}
 
 
+@app.get("/ice-servers")
+@app.get("/api/ice-servers")
+def get_ice_servers():
+    servers = [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+    ]
+    turn_url = (os.environ.get("TURN_URL") or "").strip()
+    turn_user = (os.environ.get("TURN_USERNAME") or "").strip()
+    turn_cred = (os.environ.get("TURN_CREDENTIAL") or "").strip()
+    if turn_url:
+        entry = {"urls": turn_url}
+        if turn_user:
+            entry["username"] = turn_user
+        if turn_cred:
+            entry["credential"] = turn_cred
+        servers.append(entry)
+    return {"iceServers": servers}
+
+
 @app.post("/api/auth/register/start")
 def register_start(req: RegisterStartRequest):
     res, err = db.start_registration(req.contact, req.password, req.display_name)
@@ -239,6 +320,33 @@ def update_profile(req: ProfileUpdateRequest, authorization: Optional[str] = Hea
     if err:
         raise HTTPException(status_code=400, detail=err)
     return {"user": updated}
+
+
+@app.post("/api/users/fcm-token")
+@app.post("/users/fcm-token")
+def register_fcm_token(req: FcmTokenRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    db.save_user_fcm_token(user["id"], req.fcm_token)
+    return {"ok": True}
+
+
+@app.post("/users/keys")
+@app.post("/api/users/keys")
+def upload_user_key(req: UserKeyRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    pk = (req.public_key or "").strip()
+    if not pk:
+        raise HTTPException(status_code=400, detail="Missing public key")
+    db.save_user_public_key(user["id"], pk)
+    return {"ok": True}
+
+
+@app.get("/users/{target_user_id}/keys")
+@app.get("/api/users/{target_user_id}/keys")
+def fetch_user_key(target_user_id: str, authorization: Optional[str] = Header(default=None)):
+    _require_user(authorization)
+    pk = db.get_user_public_key(target_user_id)
+    return {"user_id": target_user_id, "public_key": pk}
 
 @app.post("/api/friends")
 def add_friend(req: AddFriendRequest, authorization: Optional[str] = Header(default=None)):
@@ -349,6 +457,26 @@ async def ws_user_channel(websocket: WebSocket, user_id: str):
                     data["from_user_id"] = user["id"]
                     data["from_username"] = user["username"]
                     await manager.send_to_user(target_user_id, data)
+                    if msg_type == "call_invite" and not manager.user_sockets.get(target_user_id):
+                        await send_fcm_high_priority(
+                            target_user_id,
+                            {
+                                "type": "call",
+                                "callId": str(data.get("call_id") or f"call_{user['id']}"),
+                                "senderId": user["id"],
+                                "senderName": user["username"],
+                                "isVideo": "true" if data.get("is_video") else "false",
+                                "timestamp": str(data.get("timestamp") or ""),
+                            },
+                        )
+                    elif msg_type in ("call_hangup", "call_reject") and not manager.user_sockets.get(target_user_id):
+                        await send_fcm_high_priority(
+                            target_user_id,
+                            {
+                                "type": "call_cancel",
+                                "senderId": user["id"],
+                            },
+                        )
     except WebSocketDisconnect:
         manager.disconnect_user(user_id, websocket)
     except Exception:
@@ -399,7 +527,10 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                 saved = db.save_message(code, client_id, sender_name, content, image_data)
                 await manager.broadcast(code, {"type": "message", "message": saved})
                 if user and code.startswith("DM-"):
-                    preview_text = content if content else "Sent a photo"
+                    if content.startswith("synlo_e2ee:v1:"):
+                        preview_text = "Encrypted message"
+                    else:
+                        preview_text = content if content else "Sent a photo"
                     for rec_id in db.get_dm_recipient_ids(client_id, code):
                         if not manager.is_user_in_room(code, rec_id):
                             await manager.send_to_user(
@@ -414,6 +545,19 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                                     "preview": preview_text[:140],
                                 },
                             )
+                            if not manager.user_sockets.get(rec_id):
+                                await send_fcm_high_priority(
+                                    rec_id,
+                                    {
+                                        "type": "message",
+                                        "room_code": code,
+                                        "message_id": str(saved.get("id", "")),
+                                        "senderId": client_id,
+                                        "senderName": sender_name,
+                                        "preview": preview_text[:140],
+                                        "timestamp": str(saved.get("created_at", "")),
+                                    },
+                                )
 
             elif msg_type == "typing":
                 await manager.broadcast(

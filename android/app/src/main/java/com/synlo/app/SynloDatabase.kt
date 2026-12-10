@@ -1,0 +1,168 @@
+package com.synlo.app
+
+import android.content.Context
+import androidx.paging.PagingSource
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "conversations")
+data class ConversationEntity(
+    @PrimaryKey val roomCode: String,
+    val peerId: String,
+    val peerUsername: String,
+    val peerDisplayName: String,
+    val peerUid: String = "",
+    val peerBio: String = "",
+    val peerAvatarData: String = "",
+    val lastMessage: String = "",
+    val lastMessageSenderId: String = "",
+    val lastMessageState: String = "DELIVERED",
+    val lastTimestamp: Long = 0L,
+    val lastCreatedAtIso: String = "",
+    val unreadCount: Int = 0,
+    val isAnon: Boolean = false,
+    val isUnseen: Boolean = false,
+    val peerPublicKey: String = ""
+)
+
+@Entity(
+    tableName = "messages",
+    indices = [Index(value = ["conversationId", "timestamp", "serverSeq"])]
+)
+data class MessageEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val senderId: String,
+    val senderName: String,
+    val content: String,
+    val ciphertext: String = "",
+    val imageData: String = "",
+    val createdAt: String = "",
+    val timestamp: Long = 0L,
+    val status: String = "DELIVERED", // SENDING, SENT, DELIVERED, READ
+    val clientNonce: String = "",
+    val deletedForAll: Boolean = false,
+    val serverSeq: Long = 0L
+)
+
+@Dao
+interface ConversationDao {
+    @Query("SELECT * FROM conversations WHERE isAnon = 0 ORDER BY (unreadCount > 0) DESC, lastTimestamp DESC, peerUsername ASC")
+    fun observeDirectConversations(): Flow<List<ConversationEntity>>
+
+    @Query("SELECT * FROM conversations WHERE roomCode = :roomCode LIMIT 1")
+    suspend fun getByRoomCode(roomCode: String): ConversationEntity?
+
+    @Query("SELECT * FROM conversations WHERE peerId = :peerId LIMIT 1")
+    suspend fun getByPeerId(peerId: String): ConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: ConversationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<ConversationEntity>)
+
+    @Query("UPDATE conversations SET unreadCount = 0 WHERE roomCode = :roomCode")
+    suspend fun markConversationRead(roomCode: String)
+
+    @Query(
+        "UPDATE conversations SET lastMessage = :lastMessage, lastMessageSenderId = :senderId, " +
+            "lastMessageState = :state, lastTimestamp = :ts, lastCreatedAtIso = :iso, " +
+            "unreadCount = CASE WHEN :incrementUnread = 1 THEN unreadCount + 1 ELSE 0 END " +
+            "WHERE roomCode = :roomCode"
+    )
+    suspend fun updateOnMessage(
+        roomCode: String,
+        lastMessage: String,
+        senderId: String,
+        state: String,
+        ts: Long,
+        iso: String,
+        incrementUnread: Int
+    )
+
+    @Query("UPDATE conversations SET peerPublicKey = :publicKey WHERE peerId = :peerId")
+    suspend fun updatePeerPublicKey(peerId: String, publicKey: String)
+
+    @Query("DELETE FROM conversations WHERE roomCode NOT IN (:activeCodes) AND isAnon = 0")
+    suspend fun deleteRemovedDirectConversations(activeCodes: List<String>)
+
+    @Query("DELETE FROM conversations")
+    suspend fun clearAll()
+}
+
+@Dao
+interface MessageDao {
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY timestamp DESC, serverSeq DESC, id DESC")
+    fun pagingSource(conversationId: String): PagingSource<Int, MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY timestamp ASC, serverSeq ASC, id ASC")
+    suspend fun getMessagesForRoom(conversationId: String): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY timestamp DESC, serverSeq DESC LIMIT 1")
+    suspend fun getLatestMessage(conversationId: String): MessageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(msg: MessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(msgs: List<MessageEntity>)
+
+    @Query("UPDATE messages SET status = 'READ' WHERE conversationId = :conversationId AND senderId != :myId AND status != 'READ'")
+    suspend fun markIncomingRead(conversationId: String, myId: String)
+
+    @Query("UPDATE messages SET status = 'READ' WHERE conversationId = :conversationId AND senderId = :myId AND status != 'SENDING'")
+    suspend fun markOutgoingRead(conversationId: String, myId: String)
+
+    @Query("UPDATE messages SET content = '', ciphertext = '', imageData = '', deletedForAll = 1 WHERE id = :messageId")
+    suspend fun markDeletedForAll(messageId: String)
+
+    @Query("DELETE FROM messages WHERE id = :messageId")
+    suspend fun deleteById(messageId: String)
+
+    @Query("DELETE FROM messages WHERE conversationId = :conversationId AND clientNonce = :nonce AND id LIKE 'local_%'")
+    suspend fun deleteOptimisticByNonce(conversationId: String, nonce: String)
+
+    @Query("DELETE FROM messages WHERE conversationId = :conversationId AND senderId = :senderId AND content = :content AND imageData = :imageData AND id LIKE 'local_%'")
+    suspend fun deleteOptimisticByContent(conversationId: String, senderId: String, content: String, imageData: String)
+
+    @Query("DELETE FROM messages")
+    suspend fun clearAll()
+}
+
+@Database(
+    entities = [ConversationEntity::class, MessageEntity::class],
+    version = 1,
+    exportSchema = false
+)
+abstract class SynloDatabase : RoomDatabase() {
+    abstract fun conversationDao(): ConversationDao
+    abstract fun messageDao(): MessageDao
+
+    companion object {
+        @Volatile
+        private var instance: SynloDatabase? = null
+
+        fun get(context: Context): SynloDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    SynloDatabase::class.java,
+                    "synlo_offline.db"
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { instance = it }
+            }
+        }
+    }
+}

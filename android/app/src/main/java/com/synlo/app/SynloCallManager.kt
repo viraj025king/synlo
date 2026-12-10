@@ -17,6 +17,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.AudioSource
@@ -41,10 +47,11 @@ import org.webrtc.VideoTrack
 
 enum class CallPhase {
     IDLE,
-    OUTGOING_CALLING,   // Invite sent, waiting for peer device acknowledgment
-    OUTGOING_RINGING,   // Peer device received invite and is actively ringing
+    OUTGOING_RINGING,   // Invite sent ("Calling..." -> "Ringing..." when peer acknowledges)
     INCOMING_RINGING,   // Incoming call on this device
-    CONNECTED           // Active WebRTC media session with live timer
+    CONNECTING,         // Call accepted, negotiating WebRTC SDP/ICE
+    CONNECTED,          // Active WebRTC media session with live timer
+    ENDED               // Terminal state before resetting to IDLE
 }
 
 data class CallLogEntry(
@@ -86,6 +93,8 @@ class SynloCallManager(private val appContext: Context) {
 
     var phase by mutableStateOf(CallPhase.IDLE)
         private set
+    var isPeerDeviceRinging by mutableStateOf(false)
+        private set
     var peerUserId by mutableStateOf("")
         private set
     var peerName by mutableStateOf("")
@@ -111,7 +120,59 @@ class SynloCallManager(private val appContext: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var ringTimeoutRunnable: Runnable? = null
     private var iceDisconnectRunnable: Runnable? = null
+    private var endedResetRunnable: Runnable? = null
     private var isCleaningUp = false
+
+    private val callScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var cachedIceServers: List<PeerConnection.IceServer> = defaultStunIceServers()
+    @Volatile
+    private var iceServersFetchedAtMs: Long = 0L
+
+    private fun defaultStunIceServers(): List<PeerConnection.IceServer> = listOf(
+        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
+    )
+
+    private fun toWebRtcIceServers(configs: List<IceServerConfig>): List<PeerConnection.IceServer> {
+        val list = configs.mapNotNull { cfg ->
+            if (cfg.urls.isBlank()) null
+            else PeerConnection.IceServer.builder(cfg.urls).apply {
+                if (cfg.username.isNotBlank()) setUsername(cfg.username)
+                if (cfg.credential.isNotBlank()) setPassword(cfg.credential)
+            }.createIceServer()
+        }
+        return list.ifEmpty { defaultStunIceServers() }
+    }
+
+    private fun prefetchIceServers() {
+        val now = System.currentTimeMillis()
+        if ((now - iceServersFetchedAtMs) < 5 * 60_000L && cachedIceServers.size > 2) return
+        val tok = appContext.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            .getString("token", "").orEmpty()
+        callScope.launch {
+            val fetched = SynloApi.fetchIceServers(tok)
+            cachedIceServers = toWebRtcIceServers(fetched)
+            iceServersFetchedAtMs = System.currentTimeMillis()
+        }
+    }
+
+    private suspend fun fetchFreshIceServers(): List<PeerConnection.IceServer> {
+        val now = System.currentTimeMillis()
+        if ((now - iceServersFetchedAtMs) < 5 * 60_000L && iceServersFetchedAtMs > 0L) {
+            return cachedIceServers
+        }
+        val tok = appContext.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            .getString("token", "").orEmpty()
+        val fetched = withTimeoutOrNull(2500L) {
+            SynloApi.fetchIceServers(tok)
+        }
+        if (fetched != null) {
+            cachedIceServers = toWebRtcIceServers(fetched)
+            iceServersFetchedAtMs = System.currentTimeMillis()
+        }
+        return cachedIceServers
+    }
 
     private inline fun runOnMain(crossinline block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -121,12 +182,28 @@ class SynloCallManager(private val appContext: Context) {
         }
     }
 
+    private fun cancelEndedReset() {
+        endedResetRunnable?.let { mainHandler.removeCallbacks(it) }
+        endedResetRunnable = null
+    }
+
+    private fun scheduleEndedReset() {
+        cancelEndedReset()
+        val r = Runnable {
+            if (phase == CallPhase.ENDED) {
+                phase = CallPhase.IDLE
+            }
+        }
+        endedResetRunnable = r
+        mainHandler.postDelayed(r, 750L)
+    }
+
     private fun scheduleRingTimeout(timeoutMs: Long = 45_000L) {
         cancelRingTimeout()
         val r = Runnable {
-            if (phase == CallPhase.OUTGOING_CALLING || phase == CallPhase.OUTGOING_RINGING) {
+            if (phase == CallPhase.OUTGOING_RINGING) {
                 rejectOrEndCall()
-            } else if (phase == CallPhase.INCOMING_RINGING) {
+            } else if (phase == CallPhase.INCOMING_RINGING || phase == CallPhase.CONNECTING) {
                 cleanup(saveLog = true)
             }
         }
@@ -142,7 +219,7 @@ class SynloCallManager(private val appContext: Context) {
     private fun scheduleIceDisconnectGrace() {
         cancelIceDisconnectGrace()
         val r = Runnable {
-            if (phase == CallPhase.CONNECTED) {
+            if (phase == CallPhase.CONNECTED || phase == CallPhase.CONNECTING) {
                 cleanup(saveLog = true)
             }
         }
@@ -357,7 +434,8 @@ class SynloCallManager(private val appContext: Context) {
     }
 
     fun startOutgoingCall(targetId: String, targetName: String, video: Boolean): Boolean {
-        if (phase != CallPhase.IDLE || targetId.isBlank()) return false
+        if ((phase != CallPhase.IDLE && phase != CallPhase.ENDED) || targetId.isBlank()) return false
+        cancelEndedReset()
         peerUserId = targetId
         peerName = targetName
         isVideoCall = video
@@ -366,7 +444,8 @@ class SynloCallManager(private val appContext: Context) {
         isCameraOff = false
         isMinimized = false
         isSpeakerOn = video
-        phase = CallPhase.OUTGOING_CALLING
+        isPeerDeviceRinging = false
+        phase = CallPhase.OUTGOING_RINGING
 
         val invite = JSONObject()
             .put("type", "call_invite")
@@ -374,11 +453,30 @@ class SynloCallManager(private val appContext: Context) {
             .put("is_video", video)
         val sent = SynloNotificationService.sendSignal(invite)
         if (!sent) {
-            cleanup(saveLog = false)
+            cleanup(saveLog = false, immediateIdle = true)
             return false
         }
         scheduleRingTimeout()
+        prefetchIceServers()
         return true
+    }
+
+    fun onIncomingCallPushWake(callerId: String, callerName: String, isVideo: Boolean) {
+        runOnMain {
+            if (callerId.isBlank()) return@runOnMain
+            if (phase != CallPhase.IDLE && phase != CallPhase.ENDED) return@runOnMain
+            cancelEndedReset()
+            peerUserId = callerId
+            peerName = callerName.ifBlank { "Friend" }
+            isVideoCall = isVideo
+            currentDirection = "incoming"
+            isMinimized = false
+            isPeerDeviceRinging = false
+            phase = CallPhase.INCOMING_RINGING
+            startRingtoneAndVibrate()
+            scheduleRingTimeout()
+            prefetchIceServers()
+        }
     }
 
     fun acceptIncomingCall() {
@@ -390,23 +488,30 @@ class SynloCallManager(private val appContext: Context) {
             isCameraOff = false
             isMinimized = false
             isSpeakerOn = isVideoCall
+            phase = CallPhase.CONNECTING
             configureAudioMode(inCall = true, speaker = isSpeakerOn)
-            setupPeerConnection(isVideoCall)
-
-            val accept = JSONObject()
-                .put("type", "call_accept")
-                .put("target_user_id", peerUserId)
-                .put("is_video", isVideoCall)
-            SynloNotificationService.sendSignal(accept)
-            phase = CallPhase.CONNECTED
-            connectedAtMillis = System.currentTimeMillis()
+            val targetId = peerUserId
+            val withVideo = isVideoCall
+            callScope.launch {
+                val servers = fetchFreshIceServers()
+                withContext(Dispatchers.Main) {
+                    if (phase == CallPhase.CONNECTING && peerUserId == targetId) {
+                        setupPeerConnection(withVideo, servers)
+                        val accept = JSONObject()
+                            .put("type", "call_accept")
+                            .put("target_user_id", targetId)
+                            .put("is_video", withVideo)
+                        SynloNotificationService.sendSignal(accept)
+                    }
+                }
+            }
         }
     }
 
     fun rejectOrEndCall() {
         runOnMain {
             val target = peerUserId
-            if (target.isNotBlank() && phase != CallPhase.IDLE) {
+            if (target.isNotBlank() && phase != CallPhase.IDLE && phase != CallPhase.ENDED) {
                 val sigType = if (phase == CallPhase.INCOMING_RINGING) "call_reject" else "call_hangup"
                 SynloNotificationService.sendSignal(
                     JSONObject()
@@ -430,23 +535,35 @@ class SynloCallManager(private val appContext: Context) {
             when (type) {
                 "call_invite" -> {
                     if (fromId.isBlank()) return@runOnMain
-                    if (phase != CallPhase.IDLE) {
+                    // If FCM already woke this device for the same caller, acknowledge ringing cleanly
+                    if (phase == CallPhase.INCOMING_RINGING && peerUserId == fromId) {
+                        SynloNotificationService.sendSignal(
+                            JSONObject()
+                                .put("type", "call_ringing")
+                                .put("target_user_id", fromId)
+                        )
+                        return@runOnMain
+                    }
+                    if (phase != CallPhase.IDLE && phase != CallPhase.ENDED) {
                         SynloNotificationService.sendSignal(
                             JSONObject().put("type", "call_reject").put("target_user_id", fromId)
                         )
                         return@runOnMain
                     }
+                    cancelEndedReset()
                     peerUserId = fromId
                     peerName = fromName
                     isVideoCall = msg.optBoolean("is_video", false)
                     currentDirection = "incoming"
                     isMinimized = false
+                    isPeerDeviceRinging = false
                     phase = CallPhase.INCOMING_RINGING
                     startRingtoneAndVibrate()
                     scheduleRingTimeout()
+                    prefetchIceServers()
                     onIncomingAccepted?.invoke(fromName, isVideoCall)
 
-                    // Send immediate ringing receipt back to caller (WhatsApp Calling -> Ringing transition)
+                    // Send immediate ringing receipt back to caller
                     SynloNotificationService.sendSignal(
                         JSONObject()
                             .put("type", "call_ringing")
@@ -455,32 +572,40 @@ class SynloCallManager(private val appContext: Context) {
                 }
 
                 "call_ringing" -> {
-                    if (phase == CallPhase.OUTGOING_CALLING && fromId == peerUserId) {
-                        phase = CallPhase.OUTGOING_RINGING
+                    if (phase == CallPhase.OUTGOING_RINGING && fromId == peerUserId) {
+                        isPeerDeviceRinging = true
                     }
                 }
 
                 "call_accept" -> {
-                    if ((phase == CallPhase.OUTGOING_CALLING || phase == CallPhase.OUTGOING_RINGING) && fromId == peerUserId) {
+                    if (phase == CallPhase.OUTGOING_RINGING && fromId == peerUserId) {
                         cancelRingTimeout()
                         configureAudioMode(inCall = true, speaker = isSpeakerOn)
-                        setupPeerConnection(isVideoCall)
-                        phase = CallPhase.CONNECTED
-                        connectedAtMillis = System.currentTimeMillis()
-                        createAndSendOffer()
+                        phase = CallPhase.CONNECTING
+                        val targetId = peerUserId
+                        val withVideo = isVideoCall
+                        callScope.launch {
+                            val servers = fetchFreshIceServers()
+                            withContext(Dispatchers.Main) {
+                                if (phase == CallPhase.CONNECTING && peerUserId == targetId) {
+                                    setupPeerConnection(withVideo, servers)
+                                    createAndSendOffer()
+                                }
+                            }
+                        }
                     }
                 }
 
                 "call_reject", "call_hangup" -> {
-                    if (phase != CallPhase.IDLE && fromId == peerUserId) {
+                    if (phase != CallPhase.IDLE && phase != CallPhase.ENDED && fromId == peerUserId) {
                         cleanup(saveLog = true)
-                    } else if (phase == CallPhase.IDLE) {
+                    } else if (phase == CallPhase.IDLE || phase == CallPhase.ENDED) {
                         cancelCallNotification()
                     }
                 }
 
                 "webrtc_offer" -> {
-                    if (fromId != peerUserId || phase == CallPhase.IDLE) return@runOnMain
+                    if (fromId != peerUserId || phase == CallPhase.IDLE || phase == CallPhase.ENDED) return@runOnMain
                     val sdp = msg.optString("sdp", "")
                     if (sdp.isBlank()) return@runOnMain
                     if (peerConnection == null) setupPeerConnection(isVideoCall)
@@ -496,7 +621,7 @@ class SynloCallManager(private val appContext: Context) {
                 }
 
                 "webrtc_answer" -> {
-                    if (fromId != peerUserId || phase == CallPhase.IDLE) return@runOnMain
+                    if (fromId != peerUserId || phase == CallPhase.IDLE || phase == CallPhase.ENDED) return@runOnMain
                     val sdp = msg.optString("sdp", "")
                     if (sdp.isBlank()) return@runOnMain
                     peerConnection?.setRemoteDescription(
@@ -508,7 +633,7 @@ class SynloCallManager(private val appContext: Context) {
                 }
 
                 "webrtc_ice" -> {
-                    if (fromId != peerUserId || phase == CallPhase.IDLE) return@runOnMain
+                    if (fromId != peerUserId || phase == CallPhase.IDLE || phase == CallPhase.ENDED) return@runOnMain
                     val candidate = IceCandidate(
                         msg.optString("sdpMid", ""),
                         msg.optInt("sdpMLineIndex", 0),
@@ -531,14 +656,13 @@ class SynloCallManager(private val appContext: Context) {
         pendingRemoteIce.clear()
     }
 
-    private fun setupPeerConnection(withVideo: Boolean) {
+    private fun setupPeerConnection(
+        withVideo: Boolean,
+        iceServers: List<PeerConnection.IceServer> = cachedIceServers
+    ) {
         ensureFactory()
         val f = factory ?: return
 
-        val iceServers = listOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
-        )
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
@@ -581,7 +705,15 @@ class SynloCallManager(private val appContext: Context) {
                 runOnMain {
                     when (newState) {
                         PeerConnection.IceConnectionState.CONNECTED,
-                        PeerConnection.IceConnectionState.COMPLETED -> cancelIceDisconnectGrace()
+                        PeerConnection.IceConnectionState.COMPLETED -> {
+                            cancelIceDisconnectGrace()
+                            if (phase == CallPhase.CONNECTING) {
+                                phase = CallPhase.CONNECTED
+                                if (connectedAtMillis == 0L) {
+                                    connectedAtMillis = System.currentTimeMillis()
+                                }
+                            }
+                        }
                         PeerConnection.IceConnectionState.DISCONNECTED -> scheduleIceDisconnectGrace()
                         PeerConnection.IceConnectionState.FAILED,
                         PeerConnection.IceConnectionState.CLOSED -> cleanup(saveLog = true)
@@ -683,17 +815,23 @@ class SynloCallManager(private val appContext: Context) {
         runCatching { videoCapturer?.switchCamera(null) }
     }
 
-    fun cleanup(saveLog: Boolean = false) {
+    fun cleanup(saveLog: Boolean = false, immediateIdle: Boolean = false) {
         runOnMain {
             if (isCleaningUp) return@runOnMain
-            if (phase == CallPhase.IDLE && peerConnection == null && peerUserId.isBlank()) {
+            if ((phase == CallPhase.IDLE || phase == CallPhase.ENDED) && peerConnection == null && peerUserId.isBlank()) {
                 stopRingtone()
+                if (immediateIdle) phase = CallPhase.IDLE
                 return@runOnMain
             }
             isCleaningUp = true
             try {
                 cancelRingTimeout()
                 cancelIceDisconnectGrace()
+                cancelEndedReset()
+                val wasActiveOrConnecting = phase == CallPhase.CONNECTED ||
+                    phase == CallPhase.CONNECTING ||
+                    phase == CallPhase.OUTGOING_RINGING ||
+                    phase == CallPhase.INCOMING_RINGING
                 if (saveLog && peerUserId.isNotBlank()) {
                     val dur = if (connectedAtMillis > 0L) (System.currentTimeMillis() - connectedAtMillis) / 1000L else 0L
                     val dir = when {
@@ -704,7 +842,13 @@ class SynloCallManager(private val appContext: Context) {
                 }
                 peerUserId = ""
                 peerName = ""
-                phase = CallPhase.IDLE
+                isPeerDeviceRinging = false
+                if (!immediateIdle && wasActiveOrConnecting) {
+                    phase = CallPhase.ENDED
+                    scheduleEndedReset()
+                } else {
+                    phase = CallPhase.IDLE
+                }
                 stopRingtone()
                 configureAudioMode(inCall = false, speaker = false)
                 runCatching { videoCapturer?.stopCapture() }

@@ -53,19 +53,15 @@ class SynloNotificationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "ACTION_DECLINE_CALL") {
             SynloCallHolder.get(applicationContext).rejectOrEndCall()
-            return START_STICKY
+            if (!SynloApplication.isAppInForeground) {
+                disconnectIdleBackground()
+            }
+            return START_NOT_STICKY
         }
         val prefs = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
         if (intent?.action == ACTION_STOP) {
             prefs.edit().remove("notif_user_id").remove("notif_token").apply()
-            activeUserId = ""
-            activeToken = ""
-            connectJob?.cancel()
-            connectJob = null
-            activeWs?.close(1000, "logout")
-            activeWs = null
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            disconnectIdleBackground()
             return START_NOT_STICKY
         }
 
@@ -78,6 +74,15 @@ class SynloNotificationService : Service() {
         }
 
         prefs.edit().putString("notif_user_id", userId).putString("notif_token", token).apply()
+
+        if (intent?.action == ACTION_START_CALL_WAKE) {
+            val callerName = intent.getStringExtra(EXTRA_CALLER_NAME).orEmpty().ifBlank { "Friend" }
+            val isVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, false)
+            val callNotif = buildIncomingCallNotification(callerName, isVideo)
+            startForeground(9091, callNotif)
+            startSocketLoop(userId, token)
+            return START_STICKY
+        }
 
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -102,6 +107,17 @@ class SynloNotificationService : Service() {
         startForeground(FG_NOTIF_ID, fgNotification)
         startSocketLoop(userId, token)
         return START_STICKY
+    }
+
+    fun disconnectIdleBackground() {
+        activeUserId = ""
+        activeToken = ""
+        connectJob?.cancel()
+        connectJob = null
+        activeWs?.close(1000, "background_idle")
+        activeWs = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun startSocketLoop(userId: String, token: String) {
@@ -242,9 +258,9 @@ class SynloNotificationService : Service() {
     }
 
 
-    private fun postIncomingCallNotification(callerName: String, isVideo: Boolean) {
+    private fun buildIncomingCallNotification(callerName: String, isVideo: Boolean): android.app.Notification {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val callChannel = NotificationChannel(
                 "synlo_calls_v1",
                 "Incoming Calls",
@@ -277,7 +293,7 @@ class SynloNotificationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val kind = if (isVideo) "Incoming Synlo video call" else "Incoming Synlo voice call"
-        val notification = NotificationCompat.Builder(this, "synlo_calls_v1")
+        return NotificationCompat.Builder(this, "synlo_calls_v1")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(callerName)
             .setContentText(kind)
@@ -290,8 +306,11 @@ class SynloNotificationService : Service() {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePending)
             .addAction(android.R.drawable.ic_menu_call, "Open", pendingIntent)
             .build()
+    }
 
-        nm.notify(9091, notification)
+    private fun postIncomingCallNotification(callerName: String, isVideo: Boolean) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(9091, buildIncomingCallNotification(callerName, isVideo))
     }
 
     private fun ensureNotificationChannels() {
@@ -342,7 +361,10 @@ class SynloNotificationService : Service() {
         const val FG_NOTIF_ID = 4041
         const val EXTRA_USER_ID = "user_id"
         const val EXTRA_TOKEN = "token"
+        const val EXTRA_CALLER_NAME = "caller_name"
+        const val EXTRA_IS_VIDEO = "is_video"
         const val ACTION_STOP = "com.synlo.app.STOP_NOTIF_SERVICE"
+        const val ACTION_START_CALL_WAKE = "com.synlo.app.START_CALL_WAKE"
 
         fun start(context: Context, userId: String, token: String) {
             if (userId.isBlank() || token.isBlank()) return
@@ -357,11 +379,74 @@ class SynloNotificationService : Service() {
             }
         }
 
-        fun stop(context: Context) {
+        fun startForIncomingCallWake(
+            context: Context,
+            userId: String,
+            token: String,
+            callerName: String,
+            isVideo: Boolean
+        ) {
+            if (userId.isBlank() || token.isBlank()) return
             val intent = Intent(context, SynloNotificationService::class.java).apply {
-                action = ACTION_STOP
+                action = ACTION_START_CALL_WAKE
+                putExtra(EXTRA_USER_ID, userId)
+                putExtra(EXTRA_TOKEN, token)
+                putExtra(EXTRA_CALLER_NAME, callerName)
+                putExtra(EXTRA_IS_VIDEO, isVideo)
             }
-            context.startService(intent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun disconnectForBackground(context: Context) {
+            val callMgr = SynloCallHolder.get(context.applicationContext)
+            if (callMgr.phase == CallPhase.IDLE || callMgr.phase == CallPhase.ENDED) {
+                instance?.disconnectIdleBackground()
+            }
+        }
+
+        fun postDmNotificationFromPush(context: Context, roomCode: String, senderName: String, preview: String) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val msgChannel = NotificationChannel(
+                    CHANNEL_MESSAGES,
+                    "Direct Messages & Calls",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply { enableVibration(true) }
+                nm.createNotificationChannel(msgChannel)
+            }
+            val tapIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("open_room_code", roomCode)
+                putExtra("open_room_title", senderName)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                roomCode.hashCode(),
+                tapIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(senderName)
+                .setContentText(preview)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+            nm.notify(roomCode.hashCode(), notification)
+        }
+
+        fun stop(context: Context) {
+            instance?.disconnectIdleBackground() ?: run {
+                val prefs = context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+                prefs.edit().remove("notif_user_id").remove("notif_token").apply()
+            }
         }
     }
 }

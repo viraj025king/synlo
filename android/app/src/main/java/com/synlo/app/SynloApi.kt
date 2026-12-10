@@ -24,7 +24,13 @@ import java.util.concurrent.TimeUnit
 data class AppUpdateInfo(
     val versionName: String,
     val releaseNotes: String,
-    val apkDownloadUrl: String
+    val releaseHtmlUrl: String
+)
+
+data class IceServerConfig(
+    val urls: String,
+    val username: String = "",
+    val credential: String = ""
 )
 
 data class UserProfile(
@@ -33,7 +39,8 @@ data class UserProfile(
     val displayName: String,
     val uid: String = "",
     val bio: String = "",
-    val avatarData: String = ""
+    val avatarData: String = "",
+    val publicKey: String = ""
 )
 
 data class FriendItem(
@@ -43,7 +50,8 @@ data class FriendItem(
     val dmRoomCode: String,
     val uid: String = "",
     val bio: String = "",
-    val avatarData: String = ""
+    val avatarData: String = "",
+    val publicKey: String = ""
 )
 
 data class UnseenItem(
@@ -54,7 +62,8 @@ data class UnseenItem(
     val preview: String = "",
     val updatedAt: String = "",
     val uid: String = "",
-    val avatarData: String = ""
+    val avatarData: String = "",
+    val publicKey: String = ""
 )
 
 enum class DeliveryState {
@@ -228,6 +237,81 @@ object SynloApi {
             unseen = unseen,
             roomMessages = preloadedPairs.toMap()
         )
+    }
+
+    suspend fun fetchIceServers(token: String = ""): List<IceServerConfig> = withContext(Dispatchers.IO) {
+        val defaults = listOf(
+            IceServerConfig("stun:stun.l.google.com:19302"),
+            IceServerConfig("stun:stun1.l.google.com:19302")
+        )
+        runCatching {
+            val builder = Request.Builder().url("$BASE_URL/ice-servers").get()
+            if (token.isNotBlank()) {
+                builder.addHeader("Authorization", "Bearer $token")
+            }
+            client.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use defaults
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val arr = obj.optJSONArray("iceServers") ?: return@use defaults
+                val parsed = mutableListOf<IceServerConfig>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val u = item.optString("urls", "").trim()
+                    if (u.isNotBlank()) {
+                        parsed.add(
+                            IceServerConfig(
+                                urls = u,
+                                username = item.optString("username", ""),
+                                credential = item.optString("credential", "")
+                            )
+                        )
+                    }
+                }
+                parsed.ifEmpty { defaults }
+            }
+        }.getOrDefault(defaults)
+    }
+
+    suspend fun uploadPublicKey(token: String, publicKey: String): Boolean = withContext(Dispatchers.IO) {
+        if (token.isBlank() || publicKey.isBlank()) return@withContext false
+        runCatching {
+            val payload = JSONObject().put("public_key", publicKey)
+            val req = Request.Builder()
+                .url("$BASE_URL/users/keys")
+                .addHeader("Authorization", "Bearer $token")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp -> resp.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    suspend fun fetchPeerPublicKey(token: String, userId: String): String = withContext(Dispatchers.IO) {
+        if (token.isBlank() || userId.isBlank()) return@withContext ""
+        runCatching {
+            val req = Request.Builder()
+                .url("$BASE_URL/users/$userId/keys")
+                .addHeader("Authorization", "Bearer $token")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                obj.optString("public_key", "")
+            }
+        }.getOrDefault("")
+    }
+
+    suspend fun registerFcmToken(token: String, fcmToken: String): Boolean = withContext(Dispatchers.IO) {
+        if (token.isBlank() || fcmToken.isBlank()) return@withContext false
+        runCatching {
+            val payload = JSONObject().put("fcm_token", fcmToken.trim())
+            val req = Request.Builder()
+                .url("$BASE_URL/api/users/fcm-token")
+                .addHeader("Authorization", "Bearer $token")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp -> resp.isSuccessful }
+        }.getOrDefault(false)
     }
 
     suspend fun deleteAccount(token: String): Unit = withContext(Dispatchers.IO) {
@@ -454,7 +538,8 @@ object SynloApi {
             displayName = u.optString("display_name", uname).ifBlank { uname },
             uid = u.optString("uid", ""),
             bio = u.optString("bio", ""),
-            avatarData = u.optString("avatar_data", "")
+            avatarData = u.optString("avatar_data", ""),
+            publicKey = u.optString("public_key", "")
         )
     }
 
@@ -469,7 +554,8 @@ object SynloApi {
                 dmRoomCode = item.getString("dm_room_code"),
                 uid = item.optString("uid", ""),
                 bio = item.optString("bio", ""),
-                avatarData = item.optString("avatar_data", "")
+                avatarData = item.optString("avatar_data", ""),
+                publicKey = item.optString("public_key", "")
             )
         }
     }
@@ -486,7 +572,8 @@ object SynloApi {
                 preview = item.optString("last_message", "Sent you a message"),
                 updatedAt = item.optString("updated_at", ""),
                 uid = item.optString("uid", ""),
-                avatarData = item.optString("avatar_data", "")
+                avatarData = item.optString("avatar_data", ""),
+                publicKey = item.optString("public_key", "")
             )
         }
     }
@@ -555,60 +642,17 @@ object SynloApi {
                 val obj = JSONObject(resp.body?.string().orEmpty())
                 val tag = obj.optString("tag_name", "").trim()
                 if (tag.isBlank() || !isNewerVersion(tag, currentVersion)) return@withContext null
-                val assets = obj.optJSONArray("assets") ?: return@withContext null
-                var apkUrl = ""
-                for (i in 0 until assets.length()) {
-                    val a = assets.getJSONObject(i)
-                    val name = a.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = a.optString("browser_download_url", "")
-                        break
-                    }
-                }
-                if (apkUrl.isBlank()) return@withContext null
+                val htmlUrl = obj.optString("html_url", "").trim()
+                    .ifBlank { "https://github.com/viraj025king/synlo/releases/tag/$tag" }
                 AppUpdateInfo(
                     versionName = tag.removePrefix("v").removePrefix("V"),
                     releaseNotes = obj.optString("body", "Bug fixes and improvements.").ifBlank { "Bug fixes and improvements." },
-                    apkDownloadUrl = apkUrl
+                    releaseHtmlUrl = htmlUrl
                 )
             }
         } catch (_: Exception) {
             null
         }
-    }
-
-    suspend fun downloadUpdateApk(
-        context: Context,
-        apkUrl: String,
-        onProgress: (Float) -> Unit
-    ): java.io.File = withContext(Dispatchers.IO) {
-        val updatesDir = java.io.File(context.cacheDir, "updates").apply { mkdirs() }
-        val outFile = java.io.File(updatesDir, "synlo-update.apk")
-        if (outFile.exists()) outFile.delete()
-        val req = Request.Builder().url(apkUrl).get().build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Download failed (HTTP ${resp.code})")
-            val body = resp.body ?: throw IllegalStateException("Empty update file")
-            val totalBytes = body.contentLength()
-            body.byteStream().use { input ->
-                java.io.FileOutputStream(outFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read == -1) break
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        if (totalBytes > 0) {
-                            onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
-                        }
-                    }
-                    output.flush()
-                }
-            }
-        }
-        onProgress(1f)
-        outFile
     }
 
 }
