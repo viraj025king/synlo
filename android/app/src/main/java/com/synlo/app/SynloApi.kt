@@ -462,6 +462,7 @@ object SynloApi {
         onPresence: (Int) -> Unit,
         onSeenReceipt: (String) -> Unit,
         onMessageDeleted: (String) -> Unit = {},
+        onTyping: (clientId: String, senderName: String, isTyping: Boolean) -> Unit = { _, _, _ -> },
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder().url("$WS_BASE_URL/ws/$roomCode?$query").build()
@@ -485,6 +486,12 @@ object SynloApi {
                     "message_deleted" -> {
                         val deletedId = obj.optString("message_id", "")
                         if (deletedId.isNotEmpty()) onMessageDeleted(deletedId)
+                    }
+                    "typing" -> {
+                        val cid = obj.optString("client_id", "")
+                        val sName = obj.optString("sender_name", "")
+                        val typing = obj.optBoolean("is_typing", false)
+                        if (cid.isNotBlank()) onTyping(cid, sName, typing)
                     }
                 }
             }

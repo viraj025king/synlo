@@ -21,9 +21,13 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
         val authToken = prefs.getString("token", "").orEmpty().ifBlank {
             prefs.getString("notif_token", "").orEmpty()
         }
+        val uid = prefs.getString("notif_user_id", "").orEmpty()
         if (authToken.isNotBlank()) {
             fcmScope.launch {
-                SynloApi.registerFcmToken(authToken, token)
+                val ok = SynloApi.registerFcmToken(authToken, token)
+                if (ok && uid.isNotBlank()) {
+                    prefs.edit().putBoolean("fcm_synced_$uid", true).apply()
+                }
             }
         }
     }
@@ -48,36 +52,64 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
                 val ts = data["timestamp"].orEmpty()
                 if (roomCode.isBlank()) return
 
-                fcmScope.launch {
-                    val repo = SynloRepository.get(applicationContext)
-                    val alert = IncomingDmAlert(
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "synlo:IncomingMessageWake")
+                runCatching { wl.acquire(10_000L) }
+
+                val alert = IncomingDmAlert(
+                    roomCode = roomCode,
+                    senderId = senderId,
+                    senderName = senderName,
+                    preview = preview,
+                    messageId = msgId,
+                    createdAt = ts
+                )
+                val isNotViewingRoom = CurrentForegroundRoom.activeRoomCode != roomCode
+                val claimed = if (isNotViewingRoom) {
+                    SynloNotificationService.tryClaimPushKey(applicationContext, msgId, roomCode, ts, preview)
+                } else {
+                    false
+                }
+                if (claimed) {
+                    SynloLiveBus.emitDm(alert)
+                    SynloNotificationService.postDmNotificationFromPush(
+                        context = applicationContext,
                         roomCode = roomCode,
-                        senderId = senderId,
                         senderName = senderName,
                         preview = preview,
-                        messageId = msgId,
-                        createdAt = ts
+                        silentUpdate = false
                     )
-                    repo.recordBackgroundPushAlert(alert, myUserId)
-                    if (authToken.isNotBlank()) {
-                        runCatching {
-                            val fresh = SynloApi.fetchMessages(roomCode, token = authToken, viewerId = myUserId)
-                            repo.syncRoomMessagesFromServer(
-                                roomCode = roomCode,
-                                fresh = fresh,
-                                myId = myUserId,
-                                isActiveRoom = CurrentForegroundRoom.activeRoomCode == roomCode
-                            )
+                }
+
+                fcmScope.launch {
+                    try {
+                        val repo = SynloRepository.get(applicationContext)
+                        repo.recordBackgroundPushAlert(alert, myUserId)
+                        if (authToken.isNotBlank()) {
+                            runCatching {
+                                val fresh = SynloApi.fetchMessages(roomCode, token = authToken, viewerId = myUserId)
+                                repo.syncRoomMessagesFromServer(
+                                    roomCode = roomCode,
+                                    fresh = fresh,
+                                    myId = myUserId,
+                                    isActiveRoom = CurrentForegroundRoom.activeRoomCode == roomCode
+                                )
+                                if (claimed && preview == "Encrypted message") {
+                                    val decryptedText = repo.getDecryptedPreview(roomCode, msgId)
+                                    if (decryptedText.isNotBlank()) {
+                                        SynloNotificationService.postDmNotificationFromPush(
+                                            context = applicationContext,
+                                            roomCode = roomCode,
+                                            senderName = senderName,
+                                            preview = decryptedText,
+                                            silentUpdate = true
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                    if (CurrentForegroundRoom.activeRoomCode != roomCode) {
-                        SynloLiveBus.emitDm(alert)
-                        SynloNotificationService.postDmNotificationFromPush(
-                            context = applicationContext,
-                            roomCode = roomCode,
-                            senderName = senderName,
-                            preview = preview
-                        )
+                    } finally {
+                        if (wl.isHeld) runCatching { wl.release() }
                     }
                 }
             }
@@ -89,7 +121,17 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
 
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "synlo:IncomingCallWake")
-                runCatching { wl.acquire(15_000L) }
+                runCatching { wl.acquire(20_000L) }
+                if (!pm.isInteractive) {
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        val screenWl = pm.newWakeLock(
+                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                            "synlo:IncomingCallScreenWake"
+                        )
+                        screenWl.acquire(8_000L)
+                    }
+                }
 
                 SynloCallHolder.get(applicationContext).onIncomingCallPushWake(
                     callerId = callerId,

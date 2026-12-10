@@ -1,4 +1,5 @@
 ﻿import asyncio
+import datetime
 import json
 import os
 import random
@@ -108,10 +109,16 @@ def _send_fcm_sync(target_token: str, data: dict):
         from firebase_admin import messaging
 
         str_data = {str(k): str(v) for k, v in data.items() if v is not None}
+        msg_type = str_data.get("type", "")
+        android_cfg = (
+            messaging.AndroidConfig(priority="high", ttl=datetime.timedelta(seconds=35))
+            if msg_type in ("call", "call_cancel")
+            else messaging.AndroidConfig(priority="high")
+        )
         msg = messaging.Message(
             token=target_token,
             data=str_data,
-            android=messaging.AndroidConfig(priority="high"),
+            android=android_cfg,
         )
         messaging.send(msg)
     except Exception as exc:
@@ -467,34 +474,39 @@ async def ws_user_channel(websocket: WebSocket, user_id: str):
                     data["from_user_id"] = user["id"]
                     data["from_username"] = user["username"]
                     await manager.send_to_user(target_user_id, data)
-                    if msg_type == "call_invite" and not manager.user_sockets.get(target_user_id):
+                    if msg_type == "call_invite":
                         manager.pending_calls[target_user_id] = {
                             "payload": dict(data),
                             "expires_at": time.time() + 45.0,
                         }
-                        await send_fcm_high_priority(
-                            target_user_id,
-                            {
-                                "type": "call",
-                                "callId": str(data.get("call_id") or f"call_{user['id']}"),
-                                "senderId": user["id"],
-                                "senderName": user["username"],
-                                "isVideo": "true" if data.get("is_video") else "false",
-                                "timestamp": str(data.get("timestamp") or ""),
-                            },
+                        asyncio.create_task(
+                            send_fcm_high_priority(
+                                target_user_id,
+                                {
+                                    "type": "call",
+                                    "callId": str(data.get("call_id") or f"call_{user['id']}"),
+                                    "senderId": user["id"],
+                                    "senderName": user["username"],
+                                    "isVideo": "true" if data.get("is_video") else "false",
+                                    "timestamp": str(data.get("timestamp") or ""),
+                                },
+                            )
                         )
+                    elif msg_type == "call_accept":
+                        manager.pending_calls.pop(user["id"], None)
                     elif msg_type in ("call_hangup", "call_reject"):
                         pending = manager.pending_calls.get(target_user_id)
                         if pending and pending.get("payload", {}).get("from_user_id") == user["id"]:
                             manager.pending_calls.pop(target_user_id, None)
-                        if not manager.user_sockets.get(target_user_id):
-                            await send_fcm_high_priority(
+                        asyncio.create_task(
+                            send_fcm_high_priority(
                                 target_user_id,
                                 {
                                     "type": "call_cancel",
                                     "senderId": user["id"],
                                 },
                             )
+                        )
     except WebSocketDisconnect:
         manager.disconnect_user(user_id, websocket)
     except Exception:
@@ -542,7 +554,20 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                 if user and code.startswith("DM-"):
                     db.record_unseen_if_needed(client_id, code)
 
+                client_nonce = str(data.get("client_nonce") or "").strip()
                 saved = db.save_message(code, client_id, sender_name, content, image_data)
+                if client_nonce:
+                    saved["client_nonce"] = client_nonce
+                active_other_readers = [
+                    c["client_id"]
+                    for c in manager.rooms.get(code, [])
+                    if c["client_id"] != client_id and not str(c["client_id"]).startswith("anon_")
+                ]
+                if active_other_readers:
+                    for reader_uid in active_other_readers:
+                        db.mark_room_messages_seen(code, reader_uid)
+                    saved["seen"] = True
+                    saved["status"] = "seen"
                 await manager.broadcast(code, {"type": "message", "message": saved})
                 if user and code.startswith("DM-"):
                     if content.startswith("synlo_e2ee:v1:"):
@@ -563,8 +588,8 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                                     "preview": preview_text[:140],
                                 },
                             )
-                            if not manager.user_sockets.get(rec_id):
-                                await send_fcm_high_priority(
+                            asyncio.create_task(
+                                send_fcm_high_priority(
                                     rec_id,
                                     {
                                         "type": "message",
@@ -576,6 +601,7 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                                         "timestamp": str(saved.get("created_at", "")),
                                     },
                                 )
+                            )
 
             elif msg_type == "typing":
                 await manager.broadcast(

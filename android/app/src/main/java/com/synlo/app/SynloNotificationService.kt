@@ -81,12 +81,18 @@ class SynloNotificationService : Service() {
         if (intent?.action == ACTION_START_CALL_WAKE) {
             val callerName = intent.getStringExtra(EXTRA_CALLER_NAME).orEmpty().ifBlank { "Friend" }
             val isVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, false)
-            val callNotif = buildIncomingCallNotification(callerName, isVideo)
-            startForeground(9091, callNotif)
+            startForeground(FG_NOTIF_ID, buildForegroundServiceNotification())
+            postIncomingCallNotification(callerName, isVideo)
             startSocketLoop(userId, token)
             return START_STICKY
         }
 
+        startForeground(FG_NOTIF_ID, buildForegroundServiceNotification())
+        startSocketLoop(userId, token)
+        return START_STICKY
+    }
+
+    private fun buildForegroundServiceNotification(): android.app.Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -96,8 +102,7 @@ class SynloNotificationService : Service() {
             openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        val fgNotification = NotificationCompat.Builder(this, CHANNEL_SERVICE)
+        return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Synlo")
             .setContentText("Connected for live messages & calls")
@@ -106,10 +111,6 @@ class SynloNotificationService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(openPending)
             .build()
-
-        startForeground(FG_NOTIF_ID, fgNotification)
-        startSocketLoop(userId, token)
-        return START_STICKY
     }
 
     fun disconnectIdleBackground() {
@@ -216,28 +217,8 @@ class SynloNotificationService : Service() {
             val msgId = obj.optString("message_id", obj.optString("id", ""))
             val createdAt = obj.optString("created_at", "")
             val previewCheck = obj.optString("preview", obj.optString("content", ""))
-            if (msgId.isNotBlank() || createdAt.isNotBlank()) {
-                val dedupKey = if (msgId.isNotBlank()) "id:$msgId" else "$roomCode|$createdAt|$previewCheck"
-                synchronized(seenPushKeys) {
-                    if (!seenPushKeys.add(dedupKey)) return
-                    while (seenPushKeys.size > 300) {
-                        val first = seenPushKeys.firstOrNull() ?: break
-                        seenPushKeys.remove(first)
-                    }
-                }
-                val sp = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
-                val seenSet = sp.getStringSet("seen_push_keys", emptySet()) ?: emptySet()
-                if (dedupKey in seenSet) return
-                val updatedSet = (seenSet.filter { !it.contains("||") }.takeLast(199) + dedupKey).toSet()
-                sp.edit().putStringSet("seen_push_keys", updatedSet).apply()
-            } else {
-                val burstKey = "$roomCode|$previewCheck"
-                val now = System.currentTimeMillis()
-                val prev = recentNoIdPushTimes.put(burstKey, now)
-                if (prev != null && (now - prev) < 2500L) return
-                if (recentNoIdPushTimes.size > 100) {
-                    recentNoIdPushTimes.entries.removeIf { (now - it.value) > 10_000L }
-                }
+            if (!tryClaimPushKey(this, msgId, roomCode, createdAt, previewCheck)) {
+                return
             }
             val senderName = obj.optString("sender_name", "New Message")
             val preview = obj.optString("preview", "Sent you a message")
@@ -455,13 +436,61 @@ class SynloNotificationService : Service() {
         }
 
         fun disconnectForBackground(context: Context) {
+            val prefs = context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            val uid = prefs.getString("notif_user_id", "").orEmpty()
+            val keepBg = prefs.getBoolean("keep_bg_socket", false)
+            val fcmSynced = uid.isNotBlank() && prefs.getBoolean("fcm_synced_$uid", false)
+            if (keepBg || !fcmSynced) return
             val callMgr = SynloCallHolder.get(context.applicationContext)
             if (callMgr.phase == CallPhase.IDLE || callMgr.phase == CallPhase.ENDED) {
                 instance?.disconnectIdleBackground()
             }
         }
 
-        fun postDmNotificationFromPush(context: Context, roomCode: String, senderName: String, preview: String) {
+        private val sharedPushLock = Any()
+        private val sharedSeenPushKeys = LinkedHashSet<String>()
+        private val sharedNoIdPushTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        fun tryClaimPushKey(
+            context: Context,
+            msgId: String,
+            roomCode: String,
+            createdAt: String,
+            preview: String
+        ): Boolean {
+            if (msgId.isNotBlank() || createdAt.isNotBlank()) {
+                val dedupKey = if (msgId.isNotBlank()) "id:$msgId" else "$roomCode|$createdAt|$preview"
+                synchronized(sharedPushLock) {
+                    if (!sharedSeenPushKeys.add(dedupKey)) return false
+                    while (sharedSeenPushKeys.size > 300) {
+                        val first = sharedSeenPushKeys.firstOrNull() ?: break
+                        sharedSeenPushKeys.remove(first)
+                    }
+                    val sp = context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+                    val seenSet = sp.getStringSet("seen_push_keys", emptySet()) ?: emptySet()
+                    if (dedupKey in seenSet) return false
+                    val updatedSet = (seenSet.filter { !it.contains("||") }.takeLast(199) + dedupKey).toSet()
+                    sp.edit().putStringSet("seen_push_keys", updatedSet).apply()
+                    return true
+                }
+            }
+            val burstKey = "$roomCode|$preview"
+            val now = System.currentTimeMillis()
+            val prev = sharedNoIdPushTimes.put(burstKey, now)
+            if (prev != null && (now - prev) < 2500L) return false
+            if (sharedNoIdPushTimes.size > 100) {
+                sharedNoIdPushTimes.entries.removeIf { (now - it.value) > 10_000L }
+            }
+            return true
+        }
+
+        fun postDmNotificationFromPush(
+            context: Context,
+            roomCode: String,
+            senderName: String,
+            preview: String,
+            silentUpdate: Boolean = false
+        ) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val msgChannel = NotificationChannel(
@@ -489,6 +518,7 @@ class SynloNotificationService : Service() {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setOnlyAlertOnce(silentUpdate)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
                 .build()

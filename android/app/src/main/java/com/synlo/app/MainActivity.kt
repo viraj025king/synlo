@@ -117,7 +117,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.gestures.detectTapGestures
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 import org.json.JSONObject
@@ -173,6 +176,12 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
         }
         parseNotificationIntent(intent)
         setContent {
@@ -687,6 +696,7 @@ private fun SynloMobileApp(
                 notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
             SynloNotificationService.start(context, uid, token)
+            SynloApplication.syncFcmToken(context, token, uid)
             kotlinx.coroutines.withContext(Dispatchers.IO) {
                 val pubKey = SynloCrypto.getOrCreatePublicKey(context, uid)
                 if (pubKey.isNotBlank()) {
@@ -802,11 +812,31 @@ private fun SynloMobileApp(
         availableUpdate = SynloApi.checkForAppUpdate(BuildConfig.VERSION_NAME)
     }
     var wsRef by remember { mutableStateOf<WebSocket?>(null) }
+    var peerTypingName by remember { mutableStateOf<String?>(null) }
+    var typingClearJob by remember { mutableStateOf<Job?>(null) }
+    var chatConnectJob by remember { mutableStateOf<Job?>(null) }
 
-    fun clearSessionLocalState(closeReason: String) {
-        wsRef?.close(1000, closeReason)
+    fun emitTypingSignal(isTyping: Boolean) {
+        runCatching {
+            wsRef?.send(JSONObject().put("type", "typing").put("is_typing", isTyping).toString())
+        }
+    }
+
+    fun closeActiveChatSocket(reason: String) {
+        emitTypingSignal(false)
+        typingClearJob?.cancel()
+        typingClearJob = null
+        peerTypingName = null
+        chatConnectJob?.cancel()
+        chatConnectJob = null
+        wsRef?.close(1000, reason)
         wsRef = null
         activeChat = null
+        CurrentForegroundRoom.activeRoomCode = null
+    }
+
+    fun clearSessionLocalState(closeReason: String) {
+        closeActiveChatSocket(closeReason)
         showCallsHub = false
         CurrentForegroundRoom.activeRoomCode = null
         token = ""
@@ -925,8 +955,7 @@ private fun SynloMobileApp(
     }
 
     fun openChatRoom(target: ActiveChatTarget) {
-        wsRef?.close(1000, "switch")
-        wsRef = null
+        closeActiveChatSocket("switch")
         activeChat = target
         CurrentForegroundRoom.activeRoomCode = target.code
         onlineCount = 1
@@ -1000,116 +1029,166 @@ private fun SynloMobileApp(
                 "token=${URLEncoder.encode(token, "UTF-8")}"
             }
 
-            var socketHolder: WebSocket? = null
-            val ws = SynloApi.connectRoomWs(
-                roomCode = target.code,
-                query = query,
-                onOpen = {
-                    scope.launch {
-                        sendReadReceipt(socketHolder, myCurrentId)
-                        repository.markRoomRead(target.code, myCurrentId)
-                    }
-                },
-                onMessage = { incoming ->
-                    scope.launch {
-                        val isActive = activeChat?.code == target.code
-                        repository.recordIncomingWsMessage(
-                            roomCode = target.code,
-                            incoming = incoming,
-                            myId = myCurrentId,
-                            isActiveRoom = isActive,
-                            onlineCount = onlineCount
-                        )
-                        if (isActive) {
-                            val isMine = incoming.senderId == myCurrentId
-                            val resolvedState = when {
-                                !isMine -> DeliveryState.SEEN
-                                incoming.deliveryState == DeliveryState.SEEN -> DeliveryState.SEEN
-                                isMine && onlineCount > 1 -> DeliveryState.SEEN
-                                else -> DeliveryState.DELIVERED
+            chatConnectJob = scope.launch {
+                while (isActive && activeChat?.code == target.code) {
+                    val closedSignal = CompletableDeferred<Unit>()
+                    var socketHolder: WebSocket? = null
+                    val ws = SynloApi.connectRoomWs(
+                        roomCode = target.code,
+                        query = query,
+                        onOpen = {
+                            scope.launch {
+                                sendReadReceipt(socketHolder, myCurrentId)
+                                repository.markRoomRead(target.code, myCurrentId)
+                                // Flush any messages queued while socket was offline
+                                val pending = repository.getPendingLocalMessages(target.code)
+                                pending.forEach { msg ->
+                                    val wireText = msg.ciphertext.ifBlank { msg.content }
+                                    val wireImg = if (msg.ciphertext.isNotBlank()) "" else msg.imageData
+                                    val retryPayload = JSONObject()
+                                        .put("type", "message")
+                                        .put("content", wireText)
+                                        .put("image_data", wireImg)
+                                        .put("client_nonce", msg.clientNonce)
+                                    socketHolder?.send(retryPayload.toString())
+                                }
                             }
-                            val confirmedMsg = incoming.copy(deliveryState = resolvedState)
+                        },
+                        onMessage = { incoming ->
+                            scope.launch {
+                                val isActiveRoom = activeChat?.code == target.code
+                                val isMine = incoming.senderId == myCurrentId
+                                if (!isMine) {
+                                    typingClearJob?.cancel()
+                                    peerTypingName = null
+                                }
+                                repository.recordIncomingWsMessage(
+                                    roomCode = target.code,
+                                    incoming = incoming,
+                                    myId = myCurrentId,
+                                    isActiveRoom = isActiveRoom,
+                                    onlineCount = onlineCount
+                                )
+                                if (isActiveRoom) {
+                                    val resolvedState = when {
+                                        !isMine -> DeliveryState.SEEN
+                                        incoming.deliveryState == DeliveryState.SEEN -> DeliveryState.SEEN
+                                        isMine && onlineCount > 1 -> DeliveryState.SEEN
+                                        else -> DeliveryState.DELIVERED
+                                    }
+                                    val confirmedMsg = incoming.copy(deliveryState = resolvedState)
 
-                            val updatedList = if (isMine) {
-                                val matchIdx = messages.indexOfFirst {
-                                    it.senderId == myCurrentId &&
-                                        it.deliveryState == DeliveryState.SENT &&
-                                        ((incoming.clientNonce.isNotEmpty() && it.clientNonce == incoming.clientNonce) ||
-                                            (it.content == incoming.content && it.imageData == incoming.imageData))
-                                }
-                                if (matchIdx >= 0) {
-                                    messages.toMutableList().apply { set(matchIdx, confirmedMsg) }
-                                } else if (messages.none { it.id == confirmedMsg.id }) {
-                                    messages + confirmedMsg
-                                } else {
-                                    messages
-                                }
-                            } else {
-                                sendReadReceipt(socketHolder, myCurrentId)
-                                if (messages.none { it.id == confirmedMsg.id }) messages + confirmedMsg else messages
-                            }
-                            messages = updatedList
-                            preloadedChats[target.code] = updatedList
-                            markRoomReadPersisted(target.code, confirmedMsg.id)
-                        }
-                    }
-                },
-                onPresence = { count ->
-                    scope.launch {
-                        if (activeChat?.code == target.code) {
-                            onlineCount = count
-                            if (count > 1) {
-                                sendReadReceipt(socketHolder, myCurrentId)
-                                repository.markOutgoingSeen(target.code, myCurrentId)
-                                val markedSeen = messages.map { m ->
-                                    if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
-                                        m.copy(deliveryState = DeliveryState.SEEN)
+                                    val updatedList = if (isMine) {
+                                        val matchIdx = messages.indexOfFirst {
+                                            it.senderId == myCurrentId &&
+                                                it.deliveryState == DeliveryState.SENT &&
+                                                ((incoming.clientNonce.isNotEmpty() && it.clientNonce == incoming.clientNonce) ||
+                                                    (it.content == incoming.content && it.imageData == incoming.imageData))
+                                        }
+                                        if (matchIdx >= 0) {
+                                            messages.toMutableList().apply { set(matchIdx, confirmedMsg) }
+                                        } else if (messages.none { it.id == confirmedMsg.id }) {
+                                            messages + confirmedMsg
+                                        } else {
+                                            messages
+                                        }
                                     } else {
-                                        m
+                                        sendReadReceipt(socketHolder, myCurrentId)
+                                        if (messages.none { it.id == confirmedMsg.id }) messages + confirmedMsg else messages
+                                    }
+                                    messages = updatedList
+                                    preloadedChats[target.code] = updatedList
+                                    markRoomReadPersisted(target.code, confirmedMsg.id)
+                                }
+                            }
+                        },
+                        onPresence = { count ->
+                            scope.launch {
+                                if (activeChat?.code == target.code) {
+                                    onlineCount = count
+                                    if (count > 1) {
+                                        sendReadReceipt(socketHolder, myCurrentId)
+                                        repository.markOutgoingSeen(target.code, myCurrentId)
+                                        val markedSeen = messages.map { m ->
+                                            if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
+                                                m.copy(deliveryState = DeliveryState.SEEN)
+                                            } else {
+                                                m
+                                            }
+                                        }
+                                        messages = markedSeen
+                                        preloadedChats[target.code] = markedSeen
                                     }
                                 }
-                                messages = markedSeen
-                                preloadedChats[target.code] = markedSeen
                             }
-                        }
-                    }
-                },
-                onSeenReceipt = { readerId ->
-                    scope.launch {
-                        if (activeChat?.code == target.code && readerId != myCurrentId) {
-                            repository.markOutgoingSeen(target.code, myCurrentId)
-                            val markedSeen = messages.map { m ->
-                                if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
-                                    m.copy(deliveryState = DeliveryState.SEEN)
-                                } else {
-                                    m
+                        },
+                        onSeenReceipt = { readerId ->
+                            scope.launch {
+                                if (activeChat?.code == target.code && readerId != myCurrentId) {
+                                    repository.markOutgoingSeen(target.code, myCurrentId)
+                                    val markedSeen = messages.map { m ->
+                                        if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
+                                            m.copy(deliveryState = DeliveryState.SEEN)
+                                        } else {
+                                            m
+                                        }
+                                    }
+                                    messages = markedSeen
+                                    preloadedChats[target.code] = markedSeen
                                 }
                             }
-                            messages = markedSeen
-                            preloadedChats[target.code] = markedSeen
-                        }
-                    }
-                },
-                onMessageDeleted = { deletedId ->
-                    scope.launch {
-                        repository.markDeleted(deletedId, "all", target.code)
-                        if (activeChat?.code == target.code) {
-                            val updated = messages.map { m ->
-                                if (m.id == deletedId) {
-                                    m.copy(content = "", imageData = "", deletedForAll = true)
-                                } else {
-                                    m
+                        },
+                        onMessageDeleted = { deletedId ->
+                            scope.launch {
+                                repository.markDeleted(deletedId, "all", target.code)
+                                if (activeChat?.code == target.code) {
+                                    val updated = messages.map { m ->
+                                        if (m.id == deletedId) {
+                                            m.copy(content = "", imageData = "", deletedForAll = true)
+                                        } else {
+                                            m
+                                        }
+                                    }
+                                    messages = updated
+                                    preloadedChats[target.code] = updated
                                 }
                             }
-                            messages = updated
-                            preloadedChats[target.code] = updated
+                        },
+                        onTyping = { cid, senderName, isTyping ->
+                            if (cid != myCurrentId) {
+                                scope.launch {
+                                    if (activeChat?.code == target.code) {
+                                        typingClearJob?.cancel()
+                                        if (isTyping) {
+                                            peerTypingName = senderName.ifBlank { target.title }
+                                            typingClearJob = scope.launch {
+                                                delay(4500L)
+                                                peerTypingName = null
+                                            }
+                                        } else {
+                                            peerTypingName = null
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onClosed = {
+                            closedSignal.complete(Unit)
                         }
+                    )
+                    socketHolder = ws
+                    wsRef = ws
+                    try {
+                        closedSignal.await()
+                    } finally {
+                        if (wsRef === ws) wsRef = null
+                        ws.close(1000, "loop_exit")
                     }
-                },
-                onClosed = { }
-            )
-            socketHolder = ws
-            wsRef = ws
+                    if (isActive && activeChat?.code == target.code) {
+                        delay(2500L)
+                    }
+                }
+            }
         }
     }
 
@@ -1291,10 +1370,7 @@ private fun SynloMobileApp(
                             val myId = if (currentTarget.isAnon) anonId else user?.id.orEmpty()
                             val myName = user?.displayName ?: "Guest"
                             BackHandler {
-                                wsRef?.close(1000, "back")
-                                wsRef = null
-                                activeChat = null
-                                    CurrentForegroundRoom.activeRoomCode = null
+                                closeActiveChatSocket("back")
                             }
                             val pagedMessagesFlow = remember(currentTarget.code) {
                                 repository.pagedMessages(currentTarget.code)
@@ -1304,7 +1380,9 @@ private fun SynloMobileApp(
                                 myId = myId,
                                 pagedMessagesFlow = pagedMessagesFlow,
                                 onlineCount = onlineCount,
+                                peerTypingName = peerTypingName,
                                 unseenBusy = unseenBusy,
+                                onTypingChanged = { emitTypingSignal(it) },
                                 onToast = { statusMessage = it },
                                 onDeleteMessage = { msg, mode ->
                                     val updated = if (mode == "all") {
@@ -1338,10 +1416,7 @@ private fun SynloMobileApp(
                                     }
                                 },
                                 onBack = {
-                                    wsRef?.close(1000, "back")
-                                    wsRef = null
-                                    activeChat = null
-                                    CurrentForegroundRoom.activeRoomCode = null
+                                    closeActiveChatSocket("back")
                                 },
                                 onSend = { text, imageData ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1438,10 +1513,7 @@ private fun SynloMobileApp(
                                                 activeChat = target.copy(isUnseen = false)
                                                 statusMessage = "Saved to Friends"
                                             } else {
-                                                wsRef?.close(1000, action)
-                                                wsRef = null
-                                                activeChat = null
-                                    CurrentForegroundRoom.activeRoomCode = null
+                                                closeActiveChatSocket(action)
                                                 statusMessage = if (action == "block") "User blocked" else "Request ignored"
                                             }
                                         } catch (_: Exception) {
@@ -1756,6 +1828,179 @@ private fun SynloMobileApp(
 }
 
 @Composable
+private fun FullScreenImagePreviewDialog(
+    bitmap: Bitmap,
+    title: String = "Photo",
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        var showHud by remember { mutableStateOf(true) }
+        var zoomScale by remember(bitmap) { mutableFloatStateOf(1f) }
+        var panOffset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+        var savedConfirm by remember { mutableStateOf(false) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { showHud = !showHud },
+                        onDoubleTap = {
+                            if (zoomScale > 1.05f) {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            } else {
+                                zoomScale = 2.5f
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (zoomScale * zoom).coerceIn(1f, 5f)
+                        zoomScale = nextScale
+                        if (nextScale > 1.02f) {
+                            val maxOffsetX = (size.width * (nextScale - 1f)) / 2f
+                            val maxOffsetY = (size.height * (nextScale - 1f)) / 2f
+                            panOffset = Offset(
+                                x = (panOffset.x + pan.x).coerceIn(-maxOffsetX, maxOffsetX),
+                                y = (panOffset.y + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                            )
+                        } else {
+                            panOffset = Offset.Zero
+                        }
+                    }
+                }
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = title,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = zoomScale,
+                        scaleY = zoomScale,
+                        translationX = panOffset.x,
+                        translationY = panOffset.y
+                    ),
+                contentScale = ContentScale.Fit
+            )
+
+            if (showHud) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable { onDismiss() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("✕", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = title,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (zoomScale > 1.05f) String.format(Locale.US, "%.1fx zoom • Double-tap to reset", zoomScale) else "Pinch or double-tap to zoom",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            try {
+                                val filename = "Synlo_${System.currentTimeMillis()}.jpg"
+                                val values = ContentValues().apply {
+                                    put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Synlo")
+                                    }
+                                }
+                                val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                if (uri != null) {
+                                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                                        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                                    }
+                                    savedConfirm = true
+                                    Toast.makeText(context, "Saved to Gallery (Pictures/Synlo)", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (savedConfirm) Color(0xFF10B981) else CyanNeon,
+                            contentColor = Color(0xFF041019)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = if (savedConfirm) "Saved ✓" else "Save to Gallery",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (zoomScale > 1.05f) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 20.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            }
+                    ) {
+                        Text(
+                            text = "Reset Zoom (${String.format(Locale.US, "%.1fx", zoomScale)})",
+                            color = CyanNeon,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SynloAvatar(
     avatarData: String,
     seed: String,
@@ -1763,15 +2008,31 @@ private fun SynloAvatar(
     sizeDp: Int,
     cornerRadiusDp: Int = -1,
     textSizeSp: Int = 16,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enablePreview: Boolean = false,
+    previewTitle: String = "Profile Photo"
 ) {
     val shape = if (cornerRadiusDp < 0) CircleShape else RoundedCornerShape(cornerRadiusDp.dp)
     val bmp = rememberDecodedDataUrlBitmap(avatarData)
+    var showPreview by remember { mutableStateOf(false) }
+    if (showPreview && bmp != null) {
+        FullScreenImagePreviewDialog(
+            bitmap = bmp,
+            title = previewTitle,
+            onDismiss = { showPreview = false }
+        )
+    }
+    val clickMod = if (enablePreview && bmp != null) {
+        Modifier.clickable { showPreview = true }
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
             .size(sizeDp.dp)
             .clip(shape)
-            .background(avatarBrushFor(seed)),
+            .background(avatarBrushFor(seed))
+            .then(clickMod),
         contentAlignment = Alignment.Center
     ) {
         if (bmp != null) {
@@ -2644,6 +2905,8 @@ private fun InboxScreen(
                                     sizeDp = 58,
                                     cornerRadiusDp = 18,
                                     textSizeSp = 22,
+                                    enablePreview = true,
+                                    previewTitle = user.displayName.ifBlank { user.username },
                                     modifier = Modifier.border(1.5.dp, CyanNeon.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                                 )
                                 Column(
@@ -2780,8 +3043,11 @@ private fun InboxScreen(
                     ) {
                         val nm = remember { context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
                         val pm = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+                        val spSettings = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
                         val fullScreenGranted = if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true
                         val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
+                        var keepBgSocket by remember { mutableStateOf(spSettings.getBoolean("keep_bg_socket", false)) }
+                        var fcmSynced by remember(user.id) { mutableStateOf(spSettings.getBoolean("fcm_synced_${user.id}", false)) }
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2793,7 +3059,7 @@ private fun InboxScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Allow lock-screen ringing and unrestricted background wake so calls arrive even when Synlo is closed.",
+                                text = "Allow lock-screen ringing and unrestricted background wake so calls arrive even when Synlo is closed or screen is off.",
                                 color = TextMuted,
                                 fontSize = 11.sp
                             )
@@ -2859,6 +3125,65 @@ private fun InboxScreen(
                                         fontWeight = FontWeight.Bold,
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Keep Live Socket in Background",
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (fcmSynced) "Push Wake: Active • Toggle for Xiaomi/Vivo/Oppo reliability" else "Syncing Push Wake...",
+                                        color = if (fcmSynced) EmeraldLive else TextMuted,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (!fcmSynced) {
+                                        Surface(
+                                            color = CyanNeon.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .border(1.dp, CyanNeon.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                                .bouncyClick {
+                                                    val tok = spSettings.getString("token", "").orEmpty()
+                                                    SynloApplication.syncFcmToken(context, tok, user.id)
+                                                    scope.launch {
+                                                        delay(1800L)
+                                                        fcmSynced = spSettings.getBoolean("fcm_synced_${user.id}", false)
+                                                    }
+                                                }
+                                        ) {
+                                            Text(
+                                                text = "Sync",
+                                                color = CyanNeon,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = keepBgSocket,
+                                        onCheckedChange = { checked ->
+                                            keepBgSocket = checked
+                                            spSettings.edit().putBoolean("keep_bg_socket", checked).apply()
+                                            val tok = spSettings.getString("token", "").orEmpty()
+                                            if (checked && tok.isNotBlank()) {
+                                                SynloNotificationService.start(context, user.id, tok)
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -3234,7 +3559,9 @@ private fun InboxScreen(
                                 initial = req.displayName.firstOrNull()?.uppercase() ?: "?",
                                 sizeDp = 42,
                                 cornerRadiusDp = 14,
-                                textSizeSp = 16
+                                textSizeSp = 16,
+                                enablePreview = true,
+                                previewTitle = req.displayName
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
@@ -3401,7 +3728,9 @@ private fun InboxScreen(
                                 initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
                                 sizeDp = 44,
                                 cornerRadiusDp = 15,
-                                textSizeSp = 17
+                                textSizeSp = 17,
+                                enablePreview = true,
+                                previewTitle = f.displayName
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
@@ -3543,7 +3872,9 @@ private fun ChatScreen(
     myId: String,
     pagedMessagesFlow: kotlinx.coroutines.flow.Flow<androidx.paging.PagingData<MessageEntity>>,
     onlineCount: Int,
+    peerTypingName: String? = null,
     unseenBusy: Boolean,
+    onTypingChanged: (Boolean) -> Unit = {},
     onToast: (String) -> Unit,
     onDeleteMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
@@ -3556,10 +3887,36 @@ private fun ChatScreen(
     val listState = rememberLazyListState()
     val pagedItems = pagedMessagesFlow.collectAsLazyPagingItems()
     var inputText by remember { mutableStateOf("") }
+    var wasTypingSent by remember(target.code) { mutableStateOf(false) }
     var pendingImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewImageBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var selectedMessageForDelete by remember { mutableStateOf<ChatMessage?>(null) }
     val haptics = LocalHapticFeedback.current
+
+    LaunchedEffect(inputText, target.code) {
+        if (inputText.isNotBlank()) {
+            if (!wasTypingSent) {
+                wasTypingSent = true
+                onTypingChanged(true)
+            }
+            delay(2200L)
+            if (wasTypingSent) {
+                wasTypingSent = false
+                onTypingChanged(false)
+            }
+        } else if (wasTypingSent) {
+            wasTypingSent = false
+            onTypingChanged(false)
+        }
+    }
+
+    DisposableEffect(target.code) {
+        onDispose {
+            if (wasTypingSent) {
+                onTypingChanged(false)
+            }
+        }
+    }
 
     val pulseTransition = rememberInfiniteTransition(label = "livePresence")
     val liveDotAlpha by pulseTransition.animateFloat(
@@ -3691,171 +4048,13 @@ private fun ChatScreen(
         )
     }
 
-    if (previewImageBitmap != null) {
-    Dialog(
-        onDismissRequest = { previewImageBitmap = null },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        var showHud by remember { mutableStateOf(true) }
-        var zoomScale by remember(previewImageBitmap) { mutableFloatStateOf(1f) }
-        var panOffset by remember(previewImageBitmap) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-        var savedConfirm by remember { mutableStateOf(false) }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { showHud = !showHud },
-                        onDoubleTap = {
-                            if (zoomScale > 1.05f) {
-                                zoomScale = 1f
-                                panOffset = androidx.compose.ui.geometry.Offset.Zero
-                            } else {
-                                zoomScale = 2.5f
-                            }
-                        }
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (zoomScale * zoom).coerceIn(1f, 5f)
-                        zoomScale = nextScale
-                        if (nextScale > 1.02f) {
-                            val maxOffsetX = (size.width * (nextScale - 1f)) / 2f
-                            val maxOffsetY = (size.height * (nextScale - 1f)) / 2f
-                            panOffset = androidx.compose.ui.geometry.Offset(
-                                x = (panOffset.x + pan.x).coerceIn(-maxOffsetX, maxOffsetX),
-                                y = (panOffset.y + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
-                            )
-                        } else {
-                            panOffset = androidx.compose.ui.geometry.Offset.Zero
-                        }
-                    }
-                }
-        ) {
-            Image(
-                bitmap = previewImageBitmap!!.asImageBitmap(),
-                contentDescription = "Full screen image",
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = zoomScale,
-                        scaleY = zoomScale,
-                        translationX = panOffset.x,
-                        translationY = panOffset.y
-                    ),
-                contentScale = ContentScale.Fit
-            )
-
-            if (showHud) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            color = Color.White.copy(alpha = 0.14f),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .clickable { previewImageBitmap = null }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("✕", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Column {
-                            Text(
-                                text = "Photo",
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = if (zoomScale > 1.05f) String.format(Locale.US, "%.1fx zoom • Double-tap to reset", zoomScale) else "Pinch or double-tap to zoom",
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            val bmp = previewImageBitmap ?: return@Button
-                            try {
-                                val filename = "Synlo_${System.currentTimeMillis()}.jpg"
-                                val values = ContentValues().apply {
-                                    put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Synlo")
-                                    }
-                                }
-                                val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                                if (uri != null) {
-                                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                                        bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                                    }
-                                    savedConfirm = true
-                                    Toast.makeText(context, "Saved to Gallery (Pictures/Synlo)", Toast.LENGTH_SHORT).show()
-                                }
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (savedConfirm) Color(0xFF10B981) else CyanNeon,
-                            contentColor = Color(0xFF041019)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = if (savedConfirm) "Saved ✓" else "Save to Gallery",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (zoomScale > 1.05f) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 20.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable {
-                                zoomScale = 1f
-                                panOffset = androidx.compose.ui.geometry.Offset.Zero
-                            }
-                    ) {
-                        Text(
-                            text = "Reset Zoom (${String.format(Locale.US, "%.1fx", zoomScale)})",
-                            color = CyanNeon,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-            }
-        }
+    previewImageBitmap?.let { bmp ->
+        FullScreenImagePreviewDialog(
+            bitmap = bmp,
+            title = "Photo",
+            onDismiss = { previewImageBitmap = null }
+        )
     }
-}
 
     val canSend = inputText.trim().isNotEmpty() || pendingImages.isNotEmpty()
 
@@ -3892,7 +4091,9 @@ private fun ChatScreen(
                         initial = target.title.firstOrNull()?.uppercase() ?: "S",
                         sizeDp = 38,
                         cornerRadiusDp = 13,
-                        textSizeSp = 15
+                        textSizeSp = 15,
+                        enablePreview = true,
+                        previewTitle = target.title
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -3915,9 +4116,10 @@ private fun ChatScreen(
                                     .background(EmeraldLive.copy(alpha = liveDotAlpha))
                             )
                             Text(
-                                text = "${target.badge}  •  $onlineCount online",
-                                color = CyanNeon,
+                                text = if (!peerTypingName.isNullOrBlank()) "typing..." else "${target.badge}  •  $onlineCount online",
+                                color = if (!peerTypingName.isNullOrBlank()) EmeraldLive else CyanNeon,
                                 fontSize = 11.sp,
+                                fontWeight = if (!peerTypingName.isNullOrBlank()) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -4098,7 +4300,9 @@ private fun ChatScreen(
                                 initial = m.senderName.firstOrNull()?.uppercase() ?: "?",
                                 sizeDp = 28,
                                 cornerRadiusDp = -1,
-                                textSizeSp = 11
+                                textSizeSp = 11,
+                                enablePreview = !target.isAnon,
+                                previewTitle = m.senderName
                             )
                             Spacer(Modifier.width(8.dp))
                         }
@@ -4219,6 +4423,61 @@ private fun ChatScreen(
                 }
             }
 
+            AnimatedVisibility(
+                visible = !peerTypingName.isNullOrBlank(),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+                exit = fadeOut(tween(150))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SynloAvatar(
+                        avatarData = if (!target.isAnon) target.avatarData else "",
+                        seed = target.badge,
+                        initial = target.title.firstOrNull()?.uppercase() ?: "?",
+                        sizeDp = 26,
+                        cornerRadiusDp = -1,
+                        textSizeSp = 10
+                    )
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp),
+                        modifier = Modifier.border(1.dp, LightCatcherBorder, RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val typingAnim = rememberInfiniteTransition(label = "typingDots")
+                            for (dotIdx in 0 until 3) {
+                                val phase by typingAnim.animateFloat(
+                                    initialValue = 0f,
+                                    targetValue = 1f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(550, easing = FastOutSlowInEasing),
+                                        repeatMode = RepeatMode.Reverse,
+                                        initialStartOffset = androidx.compose.animation.core.StartOffset(dotIdx * 150)
+                                    ),
+                                    label = "dot_$dotIdx"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .graphicsLayer(translationY = -phase * 5f, alpha = 0.45f + phase * 0.55f)
+                                        .clip(CircleShape)
+                                        .background(CyanNeon)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = pendingImages.isNotEmpty()) {
                 val firstImg = pendingImages.firstOrNull().orEmpty()
                 val previewBmp = rememberDecodedDataUrlBitmap(firstImg)
@@ -4322,6 +4581,10 @@ private fun ChatScreen(
                                 CircleShape
                             )
                             .bouncyClick(enabled = canSend) {
+                                if (wasTypingSent) {
+                                    wasTypingSent = false
+                                    onTypingChanged(false)
+                                }
                                 val txt = inputText.trim()
                                 val imgs = pendingImages
                                 if (imgs.isNotEmpty()) {
@@ -4540,7 +4803,9 @@ private fun CallsHubScreen(
                                 initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
                                 sizeDp = 42,
                                 cornerRadiusDp = 14,
-                                textSizeSp = 16
+                                textSizeSp = 16,
+                                enablePreview = true,
+                                previewTitle = f.displayName
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -4630,7 +4895,9 @@ private fun CallsHubScreen(
                                 initial = log.peerName.firstOrNull()?.uppercase() ?: "S",
                                 sizeDp = 38,
                                 cornerRadiusDp = 12,
-                                textSizeSp = 15
+                                textSizeSp = 15,
+                                enablePreview = true,
+                                previewTitle = log.peerName
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {

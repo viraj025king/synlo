@@ -80,18 +80,25 @@ class SynloRepository private constructor(private val appContext: Context) {
             val existingConv = conversationDao.getByRoomCode(f.dmRoomCode)
             val rawMsgs = dash.roomMessages[f.dmRoomCode]
             val msgs = if (rawMsgs != null) {
+                val existingById = messageDao.getMessagesForRoom(f.dmRoomCode).associateBy { it.id }
                 val savedLastId = lastReadMsgIds[f.dmRoomCode]
                 val lastIdx = if (!savedLastId.isNullOrBlank()) rawMsgs.indexOfLast { it.id == savedLastId } else -1
                 val normalized = rawMsgs.mapIndexed { idx, m ->
+                    val existingStatus = existingById[m.id]?.status
                     val isReadByLocal = activeRoomCode == f.dmRoomCode ||
                         (m.senderId != myId && (lastIdx >= 0 && idx <= lastIdx || readRooms.containsKey(f.dmRoomCode) && lastIdx < 0))
-                    val resolvedState = if (isReadByLocal || m.deliveryState == DeliveryState.SEEN) {
-                        DeliveryState.SEEN
+                    val serverStatus = if (isReadByLocal || m.deliveryState == DeliveryState.SEEN) {
+                        "READ"
                     } else {
-                        m.deliveryState
+                        statusFromDeliveryState(m.deliveryState)
                     }
+                    val finalStatus = mergeMonotonicStatus(existingStatus, serverStatus)
                     val (decMsg, rawCipher) = decryptMessagePair(myId, m)
-                    decMsg.copy(deliveryState = resolvedState).toEntity(indexHint = idx.toLong(), ciphertext = rawCipher)
+                    decMsg.toEntity(
+                        indexHint = idx.toLong(),
+                        statusOverride = finalStatus,
+                        ciphertext = rawCipher
+                    )
                 }
                 if (normalized.isNotEmpty()) {
                     messageDao.upsertAll(normalized)
@@ -149,12 +156,12 @@ class SynloRepository private constructor(private val appContext: Context) {
         val existingList = messageDao.getMessagesForRoom(roomCode).associateBy { it.id }
         val entities = fresh.mapIndexed { idx, serverMsg ->
             val prev = existingList[serverMsg.id]
-            val isSeen = isActiveRoom && serverMsg.senderId != myId ||
-                serverMsg.deliveryState == DeliveryState.SEEN ||
-                prev?.status == "READ"
-            val finalState = if (isSeen) DeliveryState.SEEN else serverMsg.deliveryState
+            val isSeen = (isActiveRoom && serverMsg.senderId != myId) ||
+                serverMsg.deliveryState == DeliveryState.SEEN
+            val candidateStatus = if (isSeen) "READ" else statusFromDeliveryState(serverMsg.deliveryState)
+            val finalStatus = mergeMonotonicStatus(prev?.status, candidateStatus)
             val (decMsg, rawCipher) = decryptMessagePair(myId, serverMsg)
-            decMsg.copy(deliveryState = finalState).toEntity(indexHint = idx.toLong(), ciphertext = rawCipher)
+            decMsg.toEntity(indexHint = idx.toLong(), statusOverride = finalStatus, ciphertext = rawCipher)
         }
         if (entities.isNotEmpty()) {
             messageDao.upsertAll(entities)
@@ -223,14 +230,16 @@ class SynloRepository private constructor(private val appContext: Context) {
         onlineCount: Int,
         ciphertext: String = ""
     ) {
+        val existingMsg = messageDao.getById(incoming.id)
         val isMine = incoming.senderId == myId
-        val resolvedStatus = when {
+        val candidateStatus = when {
             !isMine && isActiveRoom -> "READ"
             !isMine -> "DELIVERED"
             incoming.deliveryState == DeliveryState.SEEN -> "READ"
             isMine && onlineCount > 1 -> "READ"
             else -> "DELIVERED"
         }
+        val resolvedStatus = mergeMonotonicStatus(existingMsg?.status, candidateStatus)
         val (decMsg, rawCipher) = decryptMessagePair(myId, incoming)
         val effectiveCipher = ciphertext.ifBlank { rawCipher }
         if (isMine) {
@@ -258,6 +267,8 @@ class SynloRepository private constructor(private val appContext: Context) {
         val existing = conversationDao.getByRoomCode(alert.roomCode)
         val now = parseIsoToEpochMs(alert.createdAt).takeIf { it > 0L } ?: System.currentTimeMillis()
         val msgId = alert.messageId.ifBlank { "push_$now" }
+        val existingMsg = if (msgId.startsWith("push_")) null else messageDao.getById(msgId)
+        val resolvedStatus = mergeMonotonicStatus(existingMsg?.status, "DELIVERED")
         val entity = MessageEntity(
             id = msgId,
             conversationId = alert.roomCode,
@@ -267,7 +278,7 @@ class SynloRepository private constructor(private val appContext: Context) {
             imageData = "",
             createdAt = alert.createdAt.ifBlank { java.time.Instant.now().toString() },
             timestamp = now,
-            status = "DELIVERED",
+            status = resolvedStatus,
             serverSeq = alert.messageId.toLongOrNull() ?: now
         )
         messageDao.upsert(entity)
@@ -298,6 +309,23 @@ class SynloRepository private constructor(private val appContext: Context) {
             if (conv != null && conv.lastMessageSenderId == myId) {
                 conversationDao.upsert(conv.copy(lastMessageState = "READ"))
             }
+        }
+    }
+
+    suspend fun getPendingLocalMessages(roomCode: String): List<MessageEntity> {
+        return messageDao.getMessagesForRoom(roomCode).filter {
+            it.id.startsWith("local_") && it.status == "SENDING" && it.clientNonce.isNotBlank()
+        }
+    }
+
+    suspend fun getDecryptedPreview(roomCode: String, msgId: String): String {
+        val m = if (msgId.isNotBlank()) messageDao.getById(msgId) else messageDao.getLatestMessage(roomCode)
+        if (m == null) return ""
+        return when {
+            m.deletedForAll -> "This message was deleted"
+            m.content.isNotBlank() && !m.content.startsWith("synlo_e2ee:v1:") -> m.content.take(140)
+            m.imageData.isNotBlank() -> "Sent a photo"
+            else -> ""
         }
     }
 
@@ -349,6 +377,22 @@ class SynloRepository private constructor(private val appContext: Context) {
             "SENDING" -> DeliveryState.SENT
             "READ" -> DeliveryState.SEEN
             else -> DeliveryState.DELIVERED
+        }
+
+        fun statusFromDeliveryState(state: DeliveryState): String = when (state) {
+            DeliveryState.SENT -> "SENDING"
+            DeliveryState.SEEN -> "READ"
+            DeliveryState.DELIVERED -> "DELIVERED"
+        }
+
+        fun mergeMonotonicStatus(existingStatus: String?, incomingStatus: String): String {
+            fun rank(s: String?): Int = when (s) {
+                "READ" -> 2
+                "DELIVERED" -> 1
+                "SENDING" -> 0
+                else -> -1
+            }
+            return if (rank(existingStatus) > rank(incomingStatus)) existingStatus!! else incomingStatus
         }
 
         fun parseIsoToEpochMs(raw: String): Long {

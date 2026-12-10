@@ -111,6 +111,9 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY timestamp DESC, serverSeq DESC LIMIT 1")
     suspend fun getLatestMessage(conversationId: String): MessageEntity?
 
+    @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): MessageEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(msg: MessageEntity)
 
