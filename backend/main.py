@@ -543,19 +543,53 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                     db.mark_room_messages_seen(code, reader_id)
                 await manager.broadcast(code, {"type": "read", "reader_id": reader_id})
                 continue
+            if msg_type == "reaction":
+                message_id = str(data.get("message_id") or "").strip()
+                emoji = str(data.get("emoji") or "").strip()
+                res = db.toggle_message_reaction(message_id, code, client_id, emoji)
+                if res:
+                    await manager.broadcast(
+                        code,
+                        {
+                            "type": "reaction",
+                            "message_id": res["message_id"],
+                            "reactions_json": res["reactions_json"],
+                            "user_id": client_id,
+                        },
+                    )
+                continue
             if msg_type == "message":
                 content = (data.get("content") or "").strip()
                 image_data = (data.get("image_data") or "").strip()
-                if not content and not image_data:
+                audio_data = (data.get("audio_data") or "").strip()
+                audio_duration_ms = int(data.get("audio_duration_ms") or 0)
+                audio_waveform = str(data.get("audio_waveform") or "")[:300]
+                reply_to_id = str(data.get("reply_to_id") or "")[:64]
+                reply_to_sender = str(data.get("reply_to_sender") or "")[:64]
+                reply_to_preview = str(data.get("reply_to_preview") or "")[:160]
+                msg_kind = str(data.get("msg_kind") or "").strip()
+                if not content and not image_data and not audio_data:
                     continue
-                if len(image_data) > 4_500_000:
+                if len(image_data) > 4_500_000 or len(audio_data) > 3_500_000 or len(content) > 5_000_000:
                     continue
 
                 if user and code.startswith("DM-"):
                     db.record_unseen_if_needed(client_id, code)
 
                 client_nonce = str(data.get("client_nonce") or "").strip()
-                saved = db.save_message(code, client_id, sender_name, content, image_data)
+                saved = db.save_message(
+                    code,
+                    client_id,
+                    sender_name,
+                    content,
+                    image_data,
+                    reply_to_id=reply_to_id,
+                    reply_to_sender=reply_to_sender,
+                    reply_to_preview=reply_to_preview,
+                    audio_data=audio_data,
+                    audio_duration_ms=audio_duration_ms,
+                    audio_waveform=audio_waveform,
+                )
                 if client_nonce:
                     saved["client_nonce"] = client_nonce
                 active_other_readers = [
@@ -570,7 +604,9 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                     saved["status"] = "seen"
                 await manager.broadcast(code, {"type": "message", "message": saved})
                 if user and code.startswith("DM-"):
-                    if content.startswith("synlo_e2ee:v1:"):
+                    if msg_kind == "voice" or audio_data:
+                        preview_text = "Voice message"
+                    elif content.startswith("synlo_e2ee:v1:"):
                         preview_text = "Encrypted message"
                     else:
                         preview_text = content if content else "Sent a photo"

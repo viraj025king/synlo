@@ -331,6 +331,13 @@ def init_db():
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for_all INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS seen_by TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS reactions_json TEXT DEFAULT '{}'")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_sender TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_preview TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS audio_data TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS audio_duration_ms INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS audio_waveform TEXT DEFAULT ''")
     else:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "uid" not in cols:
@@ -350,6 +357,20 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN deleted_for_all INTEGER DEFAULT 0")
         if "seen_by" not in msg_cols:
             conn.execute("ALTER TABLE messages ADD COLUMN seen_by TEXT DEFAULT ''")
+        if "reactions_json" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN reactions_json TEXT DEFAULT '{}'")
+        if "reply_to_id" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN reply_to_id TEXT DEFAULT ''")
+        if "reply_to_sender" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN reply_to_sender TEXT DEFAULT ''")
+        if "reply_to_preview" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN reply_to_preview TEXT DEFAULT ''")
+        if "audio_data" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN audio_data TEXT DEFAULT ''")
+        if "audio_duration_ms" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN audio_duration_ms INTEGER DEFAULT 0")
+        if "audio_waveform" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN audio_waveform TEXT DEFAULT ''")
     # Backfill missing 8-digit UIDs for existing accounts
     missing_uid_rows = conn.execute("SELECT id FROM users WHERE uid IS NULL OR uid = ''").fetchall()
     for r in missing_uid_rows:
@@ -1007,27 +1028,73 @@ def handle_unseen_action(user_id: str, sender_id: str, action: str):
     return None, "Could not complete action."
 
 
-def save_message(room_code: str, sender_id: str, sender_name: str, content: str = "", image_data: str = ""):
+def save_message(
+    room_code: str,
+    sender_id: str,
+    sender_name: str,
+    content: str = "",
+    image_data: str = "",
+    reply_to_id: str = "",
+    reply_to_sender: str = "",
+    reply_to_preview: str = "",
+    audio_data: str = "",
+    audio_duration_ms: int = 0,
+    audio_waveform: str = "",
+):
     conn = _DB()
     now = _now_iso()
     code_u = room_code.upper()
     if USE_PG:
         conn.execute(
             """
-            INSERT INTO messages (room_code, sender_id, sender_name, content, image_data, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO messages (
+                room_code, sender_id, sender_name, content, image_data, created_at,
+                reactions_json, reply_to_id, reply_to_sender, reply_to_preview,
+                audio_data, audio_duration_ms, audio_waveform
+            )
+            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)
             RETURNING *
             """,
-            (code_u, sender_id, sender_name, content, image_data, now),
+            (
+                code_u,
+                sender_id,
+                sender_name,
+                content,
+                image_data,
+                now,
+                reply_to_id,
+                reply_to_sender,
+                reply_to_preview,
+                audio_data,
+                int(audio_duration_ms or 0),
+                audio_waveform,
+            ),
         )
         row = conn.cur.fetchone()
     else:
         conn.execute(
             """
-            INSERT INTO messages (room_code, sender_id, sender_name, content, image_data, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO messages (
+                room_code, sender_id, sender_name, content, image_data, created_at,
+                reactions_json, reply_to_id, reply_to_sender, reply_to_preview,
+                audio_data, audio_duration_ms, audio_waveform
+            )
+            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)
             """,
-            (code_u, sender_id, sender_name, content, image_data, now),
+            (
+                code_u,
+                sender_id,
+                sender_name,
+                content,
+                image_data,
+                now,
+                reply_to_id,
+                reply_to_sender,
+                reply_to_preview,
+                audio_data,
+                int(audio_duration_ms or 0),
+                audio_waveform,
+            ),
         )
         msg_id = conn.cur.lastrowid
         conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,))
@@ -1037,6 +1104,8 @@ def save_message(room_code: str, sender_id: str, sender_name: str, content: str 
     res = dict(row)
     res["seen"] = False
     res["status"] = "delivered"
+    if not res.get("reactions_json"):
+        res["reactions_json"] = "{}"
     return res
 
 
@@ -1090,6 +1159,12 @@ def get_messages(room_code: str, limit: int = 200, viewer_id: str = ""):
         if item.get("deleted_for_all"):
             item["content"] = ""
             item["image_data"] = ""
+            item["audio_data"] = ""
+            item["audio_duration_ms"] = 0
+            item["audio_waveform"] = ""
+            item["reactions_json"] = "{}"
+        if not item.get("reactions_json"):
+            item["reactions_json"] = "{}"
         seen_list = [x.strip() for x in (item.get("seen_by") or "").split(",") if x.strip()]
         sender_id_str = str(item.get("sender_id") or "")
         is_seen = any(uid != sender_id_str for uid in seen_list)
@@ -1122,7 +1197,7 @@ def delete_message_for_user(message_id: str, actor_id: str, mode: str = "me"):
             if str(msg.get("sender_id") or "") != aid:
                 return None, "You can only delete your own messages for everyone"
             conn.execute(
-                "UPDATE messages SET content = '', image_data = '', deleted_for_all = 1 WHERE id = ?",
+                "UPDATE messages SET content = '', image_data = '', audio_data = '', audio_duration_ms = 0, audio_waveform = '', reactions_json = '{}', deleted_for_all = 1 WHERE id = ?",
                 (mid_int,),
             )
             conn.commit()
@@ -1142,7 +1217,51 @@ def delete_message_for_user(message_id: str, actor_id: str, mode: str = "me"):
         conn.close()
 
 
-def reset_all_accounts():
+def toggle_message_reaction(message_id: str, room_code: str, actor_id: str, emoji: str):
+    mid_raw = str(message_id or "").strip()
+    aid = str(actor_id or "").strip()
+    em = str(emoji or "").strip()[:16]
+    code_u = (room_code or "").strip().upper()
+    if not mid_raw or not aid or not em or not code_u or mid_raw.startswith("local_"):
+        return None
+    try:
+        mid_int = int(mid_raw)
+    except ValueError:
+        return None
+    conn = _DB()
+    try:
+        conn.execute(
+            "SELECT id, COALESCE(reactions_json, '{}') AS reactions_json, COALESCE(deleted_for_all, 0) AS deleted_for_all FROM messages WHERE id = ? AND room_code = ?",
+            (mid_int, code_u),
+        )
+        row = conn.cur.fetchone()
+        if not row or row["deleted_for_all"]:
+            return None
+        try:
+            rmap = json.loads(row["reactions_json"] or "{}")
+            if not isinstance(rmap, dict):
+                rmap = {}
+        except Exception:
+            rmap = {}
+        had_same = aid in (rmap.get(em) or [])
+        cleaned = {}
+        for k, users in rmap.items():
+            if not isinstance(users, list):
+                continue
+            filtered = [str(u) for u in users if str(u) != aid]
+            if filtered:
+                cleaned[str(k)] = filtered
+        if not had_same:
+            cleaned.setdefault(em, []).append(aid)
+        updated_json = json.dumps(cleaned, separators=(",", ":"))
+        conn.execute(
+            "UPDATE messages SET reactions_json = ? WHERE id = ?",
+            (updated_json, mid_int),
+        )
+        conn.commit()
+        return {"message_id": str(mid_int), "reactions_json": updated_json}
+    finally:
+        conn.close()
     conn = _DB()
     for tbl in [
         'sessions',

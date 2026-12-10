@@ -1,5 +1,10 @@
 package com.synlo.app
 
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.PlaybackParams
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import java.io.File
 import androidx.compose.ui.zIndex
 
 import androidx.compose.foundation.combinedClickable
@@ -347,6 +352,61 @@ private fun Modifier.bouncyClick(
         }
 }
 
+private data class ReplyPreview(
+    val id: String,
+    val sender: String,
+    val preview: String
+)
+
+private fun parseReactionEntries(reactionsJson: String): List<Pair<String, List<String>>> {
+    if (reactionsJson.isBlank() || reactionsJson == "{}") return emptyList()
+    return runCatching {
+        val obj = JSONObject(reactionsJson)
+        val out = mutableListOf<Pair<String, List<String>>>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val emoji = keys.next()
+            val arr = obj.optJSONArray(emoji) ?: continue
+            val users = List(arr.length()) { idx -> arr.optString(idx, "") }.filter { it.isNotBlank() }
+            if (users.isNotEmpty()) out.add(emoji to users)
+        }
+        out
+    }.getOrDefault(emptyList())
+}
+
+private fun parseWaveformBars(rawCsv: String, count: Int = 26): List<Float> {
+    val parsed = rawCsv.split(",").mapNotNull { it.trim().toIntOrNull()?.coerceIn(10, 100) }
+    if (parsed.isEmpty()) {
+        return List(count) { idx ->
+            val wave = kotlin.math.abs(sin((idx + 1) * 0.65)).toFloat()
+            (0.24f + wave * 0.68f).coerceIn(0.18f, 1f)
+        }
+    }
+    return List(count) { idx ->
+        val srcIdx = (idx * parsed.size) / count
+        (parsed[srcIdx.coerceIn(0, parsed.lastIndex)] / 100f).coerceIn(0.16f, 1f)
+    }
+}
+
+private fun downsampleWaveformCsv(samples: List<Int>, targetCount: Int = 26): String {
+    if (samples.isEmpty()) return ""
+    val out = List(targetCount) { idx ->
+        val start = (idx * samples.size) / targetCount
+        val end = (((idx + 1) * samples.size) / targetCount).coerceAtLeast(start + 1).coerceAtMost(samples.size)
+        var peak = 12
+        for (i in start until end) {
+            if (samples[i] > peak) peak = samples[i]
+        }
+        peak.coerceIn(12, 100)
+    }
+    return out.joinToString(",")
+}
+
+private fun formatVoiceDuration(ms: Long): String {
+    val secs = (ms / 1000L).coerceAtLeast(0L)
+    return String.format(Locale.US, "%d:%02d", secs / 60L, secs % 60L)
+}
+
 @Suppress("DEPRECATION")
 @Composable
 private fun RichMessageText(
@@ -355,6 +415,7 @@ private fun RichMessageText(
     linkColor: Color = CyanNeon,
     fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
     lineHeight: androidx.compose.ui.unit.TextUnit = 19.sp,
+    onDoubleTap: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
@@ -468,8 +529,9 @@ private fun RichMessageText(
         text = annotated,
         style = TextStyle(color = textColor, fontSize = fontSize, lineHeight = lineHeight),
         onTextLayout = { textLayoutResult = it },
-        modifier = Modifier.pointerInput(annotated, onLongPress) {
+        modifier = Modifier.pointerInput(annotated, onLongPress, onDoubleTap) {
             detectTapGestures(
+                onDoubleTap = { onDoubleTap?.invoke() },
                 onLongPress = { onLongPress?.invoke() },
                 onTap = { tapOffset ->
                     val layout = textLayoutResult ?: return@detectTapGestures
@@ -1045,11 +1107,23 @@ private fun SynloMobileApp(
                                 pending.forEach { msg ->
                                     val wireText = msg.ciphertext.ifBlank { msg.content }
                                     val wireImg = if (msg.ciphertext.isNotBlank()) "" else msg.imageData
+                                    val wireAudio = if (msg.ciphertext.isNotBlank()) "" else msg.audioData
                                     val retryPayload = JSONObject()
                                         .put("type", "message")
                                         .put("content", wireText)
                                         .put("image_data", wireImg)
                                         .put("client_nonce", msg.clientNonce)
+                                    if (msg.audioData.isNotBlank()) {
+                                        retryPayload.put("msg_kind", "voice")
+                                        retryPayload.put("audio_data", wireAudio)
+                                        retryPayload.put("audio_duration_ms", msg.audioDurationMs)
+                                        retryPayload.put("audio_waveform", msg.audioWaveform)
+                                    }
+                                    if (msg.ciphertext.isBlank() && msg.replyToId.isNotBlank()) {
+                                        retryPayload.put("reply_to_id", msg.replyToId)
+                                        retryPayload.put("reply_to_sender", msg.replyToSender)
+                                        retryPayload.put("reply_to_preview", msg.replyToPreview)
+                                    }
                                     socketHolder?.send(retryPayload.toString())
                                 }
                             }
@@ -1169,6 +1243,18 @@ private fun SynloMobileApp(
                                             peerTypingName = null
                                         }
                                     }
+                                }
+                            }
+                        },
+                        onReaction = { messageId, reactionsJson ->
+                            scope.launch {
+                                repository.updateMessageReactions(messageId, reactionsJson)
+                                if (activeChat?.code == target.code) {
+                                    val updated = messages.map { m ->
+                                        if (m.id == messageId) m.copy(reactionsJson = reactionsJson) else m
+                                    }
+                                    messages = updated
+                                    preloadedChats[target.code] = updated
                                 }
                             }
                         },
@@ -1418,10 +1504,29 @@ private fun SynloMobileApp(
                                 onBack = {
                                     closeActiveChatSocket("back")
                                 },
-                                onSend = { text, imageData ->
+                                onReactMessage = { msg, emoji ->
+                                    if (!msg.id.startsWith("local_") && !msg.deletedForAll) {
+                                        val sentOk = runCatching {
+                                            wsRef?.send(
+                                                JSONObject()
+                                                    .put("type", "reaction")
+                                                    .put("message_id", msg.id)
+                                                    .put("emoji", emoji)
+                                                    .toString()
+                                            ) ?: false
+                                        }.getOrDefault(false)
+                                        if (!sentOk) {
+                                            statusMessage = "Reconnecting — tap reaction again in a moment"
+                                        }
+                                    }
+                                },
+                                onSend = { text, imageData, audioData, audioDurationMs, audioWaveform, reply ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     val nonce = UUID.randomUUID().toString()
                                     val clockNow = currentClockHHmm()
+                                    val repId = reply?.id.orEmpty()
+                                    val repSender = reply?.sender.orEmpty()
+                                    val repPreview = reply?.preview.orEmpty()
                                     // 1. Append immediately to Room + memory with single tick (SENT)
                                     val optimisticMsg = ChatMessage(
                                         id = "local_$nonce",
@@ -1432,7 +1537,13 @@ private fun SynloMobileApp(
                                         imageData = imageData,
                                         createdAt = clockNow,
                                         deliveryState = DeliveryState.SENT,
-                                        clientNonce = nonce
+                                        clientNonce = nonce,
+                                        replyToId = repId,
+                                        replyToSender = repSender,
+                                        replyToPreview = repPreview,
+                                        audioData = audioData,
+                                        audioDurationMs = audioDurationMs,
+                                        audioWaveform = audioWaveform
                                     )
                                     val updated = messages + optimisticMsg
                                     messages = updated
@@ -1440,6 +1551,12 @@ private fun SynloMobileApp(
                                     scope.launch {
                                         var wireContent = text
                                         var wireImage = imageData
+                                        var wireAudio = audioData
+                                        var wireAudioDur = audioDurationMs
+                                        var wireAudioWave = audioWaveform
+                                        var wireReplyId = repId
+                                        var wireReplySender = repSender
+                                        var wireReplyPreview = repPreview
                                         var cipherForRoom = ""
                                         if (!currentTarget.isAnon && !currentTarget.senderId.isNullOrBlank()) {
                                             val peerId = currentTarget.senderId
@@ -1460,12 +1577,24 @@ private fun SynloMobileApp(
                                                         myUserId = myId,
                                                         peerPublicKeyEncoded = peerKey,
                                                         plaintext = text,
-                                                        imageData = imageData
+                                                        imageData = imageData,
+                                                        audioData = audioData,
+                                                        audioDurationMs = audioDurationMs,
+                                                        audioWaveform = audioWaveform,
+                                                        replyToId = repId,
+                                                        replyToSender = repSender,
+                                                        replyToPreview = repPreview
                                                     )
                                                 }
                                                 if (!encrypted.isNullOrBlank()) {
                                                     wireContent = encrypted
                                                     wireImage = ""
+                                                    wireAudio = ""
+                                                    wireAudioDur = 0L
+                                                    wireAudioWave = ""
+                                                    wireReplyId = ""
+                                                    wireReplySender = ""
+                                                    wireReplyPreview = ""
                                                     cipherForRoom = encrypted
                                                 }
                                             }
@@ -1479,7 +1608,13 @@ private fun SynloMobileApp(
                                             ciphertext = cipherForRoom,
                                             imageData = imageData,
                                             createdAt = clockNow,
-                                            nonce = nonce
+                                            nonce = nonce,
+                                            replyToId = repId,
+                                            replyToSender = repSender,
+                                            replyToPreview = repPreview,
+                                            audioData = audioData,
+                                            audioDurationMs = audioDurationMs,
+                                            audioWaveform = audioWaveform
                                         )
 
                                         // 2. Transmit encrypted envelope (or fallback) over WebSocket
@@ -1488,6 +1623,19 @@ private fun SynloMobileApp(
                                             .put("content", wireContent)
                                             .put("image_data", wireImage)
                                             .put("client_nonce", nonce)
+                                        if (audioData.isNotBlank()) {
+                                            payload.put("msg_kind", "voice")
+                                            if (wireAudio.isNotBlank()) {
+                                                payload.put("audio_data", wireAudio)
+                                                payload.put("audio_duration_ms", wireAudioDur)
+                                                payload.put("audio_waveform", wireAudioWave)
+                                            }
+                                        }
+                                        if (wireReplyId.isNotBlank()) {
+                                            payload.put("reply_to_id", wireReplyId)
+                                            payload.put("reply_to_sender", wireReplySender)
+                                            payload.put("reply_to_preview", wireReplyPreview)
+                                        }
                                         val sentOk = wsRef?.send(payload.toString()) ?: false
                                         if (!sentOk) {
                                             statusMessage = "Connection interrupted — message queued locally"
@@ -3877,8 +4025,9 @@ private fun ChatScreen(
     onTypingChanged: (Boolean) -> Unit = {},
     onToast: (String) -> Unit,
     onDeleteMessage: (ChatMessage, String) -> Unit = { _, _ -> },
+    onReactMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
-    onSend: (String, String) -> Unit,
+    onSend: (String, String, String, Long, String, ReplyPreview?) -> Unit,
     onStartCall: (Boolean) -> Unit = {},
     onUnseenAction: (String) -> Unit
 ) {
@@ -3891,7 +4040,224 @@ private fun ChatScreen(
     var pendingImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewImageBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var selectedMessageForDelete by remember { mutableStateOf<ChatMessage?>(null) }
+    var replyTarget by remember(target.code) { mutableStateOf<ReplyPreview?>(null) }
     val haptics = LocalHapticFeedback.current
+
+    // Voice note recording & playback states
+    var isRecordingVoice by remember(target.code) { mutableStateOf(false) }
+    var recordStartMs by remember { mutableLongStateOf(0L) }
+    var recordElapsedMs by remember { mutableLongStateOf(0L) }
+    val recordedSamples = remember { mutableStateListOf<Int>() }
+    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var activeRecordFile by remember { mutableStateOf<File?>(null) }
+
+    var playingMsgId by remember(target.code) { mutableStateOf<String?>(null) }
+    var isAudioPlaying by remember(target.code) { mutableStateOf(false) }
+    var playProgressMs by remember(target.code) { mutableLongStateOf(0L) }
+    var playDurationMs by remember(target.code) { mutableLongStateOf(0L) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun setReplyFor(m: ChatMessage) {
+        if (m.deletedForAll) return
+        val pv = when {
+            m.audioData.isNotBlank() -> "\uD83C\uDFA4 Voice (${formatVoiceDuration(m.audioDurationMs)})"
+            m.imageData.isNotBlank() && m.content.isBlank() -> "\uD83D\uDCF7 Photo"
+            else -> m.content.take(90)
+        }
+        replyTarget = ReplyPreview(id = m.id, sender = m.senderName, preview = pv)
+    }
+
+    fun releaseVoicePlayer() {
+        runCatching { activePlayer?.stop() }
+        runCatching { activePlayer?.release() }
+        activePlayer = null
+        playingMsgId = null
+        isAudioPlaying = false
+        playProgressMs = 0L
+        playDurationMs = 0L
+    }
+
+    fun stopVoiceRecording(send: Boolean) {
+        val rec = activeRecorder
+        val file = activeRecordFile
+        val elapsed = (System.currentTimeMillis() - recordStartMs).coerceAtLeast(recordElapsedMs)
+        val waveCsv = downsampleWaveformCsv(recordedSamples.toList())
+        activeRecorder = null
+        activeRecordFile = null
+        isRecordingVoice = false
+        recordElapsedMs = 0L
+        recordedSamples.clear()
+        runCatching { rec?.stop() }
+        runCatching { rec?.release() }
+        if (send && file != null && file.exists() && elapsed >= 450L) {
+            scope.launch(Dispatchers.IO) {
+                val b64 = runCatching {
+                    val bytes = file.readBytes()
+                    if (bytes.size > 2_400_000) null
+                    else "data:audio/mp4;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+                }.getOrNull()
+                runCatching { file.delete() }
+                withContext(Dispatchers.Main) {
+                    if (b64.isNullOrBlank()) {
+                        onToast("Voice note is too long to send")
+                    } else {
+                        val rep = replyTarget
+                        replyTarget = null
+                        onSend("", "", b64, elapsed, waveCsv, rep)
+                    }
+                }
+            }
+        } else {
+            if (send && elapsed < 450L) onToast("Hold or record a little longer to send a voice note")
+            runCatching { file?.delete() }
+        }
+    }
+
+    fun startVoiceRecording() {
+        if (isRecordingVoice) return
+        releaseVoicePlayer()
+        runCatching {
+            val outFile = File(context.cacheDir, "synlo_rec_${System.currentTimeMillis()}.m4a")
+            @Suppress("DEPRECATION")
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                MediaRecorder()
+            }
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(16000)
+            rec.setAudioEncodingBitRate(24000)
+            rec.setOutputFile(outFile.absolutePath)
+            rec.prepare()
+            rec.start()
+            activeRecorder = rec
+            activeRecordFile = outFile
+            recordStartMs = System.currentTimeMillis()
+            recordElapsedMs = 0L
+            recordedSamples.clear()
+            isRecordingVoice = true
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }.onFailure {
+            onToast("Could not access microphone")
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startVoiceRecording()
+        else onToast("Microphone permission is needed to send voice notes")
+    }
+
+    fun toggleVoicePlayback(m: ChatMessage) {
+        if (m.audioData.isBlank()) return
+        if (playingMsgId == m.id && activePlayer != null) {
+            val p = activePlayer!!
+            if (isAudioPlaying) {
+                runCatching { p.pause() }
+                isAudioPlaying = false
+            } else {
+                runCatching {
+                    p.playbackParams = PlaybackParams().setSpeed(playbackSpeed)
+                    p.start()
+                }
+                isAudioPlaying = true
+            }
+            return
+        }
+        releaseVoicePlayer()
+        scope.launch(Dispatchers.IO) {
+            val file = runCatching {
+                val rawB64 = m.audioData.substringAfter("base64,", m.audioData)
+                val bytes = Base64.decode(rawB64, Base64.DEFAULT)
+                val cached = File(context.cacheDir, "synlo_play_${m.id.hashCode()}.m4a")
+                if (!cached.exists() || cached.length() != bytes.size.toLong()) {
+                    cached.writeBytes(bytes)
+                }
+                cached
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (file == null || !file.exists()) {
+                    onToast("Unable to play voice note")
+                    return@withContext
+                }
+                runCatching {
+                    val mp = MediaPlayer().apply {
+                        setDataSource(file.absolutePath)
+                        prepare()
+                        playbackParams = PlaybackParams().setSpeed(playbackSpeed)
+                        setOnCompletionListener {
+                            isAudioPlaying = false
+                            playProgressMs = 0L
+                            runCatching { seekTo(0) }
+                        }
+                        start()
+                    }
+                    activePlayer = mp
+                    playingMsgId = m.id
+                    playDurationMs = mp.duration.toLong().coerceAtLeast(m.audioDurationMs)
+                    playProgressMs = 0L
+                    isAudioPlaying = true
+                }.onFailure {
+                    onToast("Voice playback failed")
+                    releaseVoicePlayer()
+                }
+            }
+        }
+    }
+
+    fun cyclePlaybackSpeed() {
+        playbackSpeed = when {
+            playbackSpeed < 1.25f -> 1.5f
+            playbackSpeed < 1.75f -> 2f
+            else -> 1f
+        }
+        activePlayer?.let { p ->
+            runCatching {
+                val wasPlaying = p.isPlaying
+                p.playbackParams = PlaybackParams().setSpeed(playbackSpeed)
+                if (!wasPlaying && isAudioPlaying) isAudioPlaying = false
+            }
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        while (isRecordingVoice) {
+            recordElapsedMs = (System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)
+            val amp = runCatching { activeRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+            val norm = ((amp / 320f).toInt()).coerceIn(12, 100)
+            recordedSamples.add(norm)
+            if (recordedSamples.size > 480) recordedSamples.removeAt(0)
+            if (recordElapsedMs >= 90_000L) {
+                stopVoiceRecording(send = true)
+                break
+            }
+            delay(85L)
+        }
+    }
+
+    LaunchedEffect(playingMsgId, isAudioPlaying) {
+        while (playingMsgId != null && isAudioPlaying) {
+            val mp = activePlayer ?: break
+            runCatching {
+                if (mp.isPlaying) {
+                    playProgressMs = mp.currentPosition.toLong()
+                    playDurationMs = mp.duration.toLong().coerceAtLeast(playDurationMs)
+                }
+            }
+            delay(65L)
+        }
+    }
+
+    DisposableEffect(target.code) {
+        onDispose {
+            if (isRecordingVoice) stopVoiceRecording(send = false)
+            releaseVoicePlayer()
+        }
+    }
 
     LaunchedEffect(inputText, target.code) {
         if (inputText.isNotBlank()) {
@@ -3989,6 +4355,10 @@ private fun ChatScreen(
 
     val msgToDelete = selectedMessageForDelete
     if (msgToDelete != null) {
+        val quickEmojis = listOf("\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F", "\uD83D\uDC4D")
+        val myExistingReaction = remember(msgToDelete.reactionsJson, myId) {
+            parseReactionEntries(msgToDelete.reactionsJson).firstOrNull { myId in it.second }?.first
+        }
         AlertDialog(
             onDismissRequest = { selectedMessageForDelete = null },
             containerColor = BgCard,
@@ -3997,7 +4367,7 @@ private fun ChatScreen(
             shape = RoundedCornerShape(22.dp),
             title = {
                 Text(
-                    text = "Delete message?",
+                    text = if (msgToDelete.deletedForAll) "Message options" else "Message actions",
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp
@@ -4005,14 +4375,70 @@ private fun ChatScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (msgToDelete.senderId == myId && !msgToDelete.deletedForAll)
-                            "Choose whether to remove this message just for you or for everyone in the chat."
-                        else
-                            "This will remove the message from your device.",
-                        color = TextMuted,
-                        fontSize = 13.sp
-                    )
+                    if (!msgToDelete.deletedForAll && !msgToDelete.id.startsWith("local_")) {
+                        Surface(
+                            color = BgElevated,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                quickEmojis.forEach { emoji ->
+                                    val isChosen = myExistingReaction == emoji
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isChosen) CyanNeon.copy(alpha = 0.24f) else Color.Transparent)
+                                            .border(
+                                                1.dp,
+                                                if (isChosen) CyanNeon else Color.Transparent,
+                                                CircleShape
+                                            )
+                                            .clickable {
+                                                onReactMessage(msgToDelete, emoji)
+                                                selectedMessageForDelete = null
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = emoji, fontSize = 20.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!msgToDelete.deletedForAll) {
+                        Button(
+                            onClick = {
+                                setReplyFor(msgToDelete)
+                                selectedMessageForDelete = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Reply", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                        if (msgToDelete.content.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    copyToClipboard(context, "Message", msgToDelete.content)
+                                    onToast("Message copied")
+                                    selectedMessageForDelete = null
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Copy text", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            }
+                        }
+                    }
                     if (msgToDelete.senderId == myId && !msgToDelete.deletedForAll) {
                         Button(
                             onClick = {
@@ -4277,7 +4703,14 @@ private fun ChatScreen(
                         createdAt = entity.createdAt,
                         deliveryState = SynloRepository.statusToDeliveryState(entity.status),
                         clientNonce = entity.clientNonce,
-                        deletedForAll = entity.deletedForAll
+                        deletedForAll = entity.deletedForAll,
+                        reactionsJson = entity.reactionsJson,
+                        replyToId = entity.replyToId,
+                        replyToSender = entity.replyToSender,
+                        replyToPreview = entity.replyToPreview,
+                        audioData = entity.audioData,
+                        audioDurationMs = entity.audioDurationMs,
+                        audioWaveform = entity.audioWaveform
                     )
                     val isSent = m.senderId == myId
                     val bubbleShape = if (isSent) {
@@ -4288,132 +4721,394 @@ private fun ChatScreen(
                     val timeLabel = remember(m.createdAt) {
                         formatMessageClockLocal(m.createdAt)
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (isSent) Arrangement.End else Arrangement.Start,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        if (!isSent) {
-                            SynloAvatar(
-                                avatarData = if (!target.isAnon) target.avatarData else "",
-                                seed = m.senderName,
-                                initial = m.senderName.firstOrNull()?.uppercase() ?: "?",
-                                sizeDp = 28,
-                                cornerRadiusDp = -1,
-                                textSizeSp = 11,
-                                enablePreview = !target.isAnon,
-                                previewTitle = m.senderName
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 285.dp)
-                                .clip(bubbleShape)
-                                .background(
-                                    if (m.deletedForAll) SolidColor(BgCard)
-                                    else if (isSent) Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1)))
-                                    else SolidColor(BgElevated)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (m.deletedForAll) SolidColor(BorderGlass)
-                                    else if (isSent) SolidColor(Color.White.copy(alpha = 0.2f))
-                                    else LightCatcherBorder,
-                                    bubbleShape
-                                )
-                                .combinedClickable(
-                                    onClick = {},
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        selectedMessageForDelete = m
-                                    }
-                                )
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
-                                if (!isSent) {
-                                    Text(
-                                        text = m.senderName,
-                                        color = CyanNeon,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
+                    val density = LocalDensity.current
+                    val maxDragPx = with(density) { 68.dp.toPx() }
+                    val triggerDragPx = with(density) { 44.dp.toPx() }
+                    var rawDragPx by remember(m.id) { mutableFloatStateOf(0f) }
+                    val animDragPx by animateFloatAsState(
+                        targetValue = rawDragPx,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "swipeReply"
+                    )
+                    val reactionsList = remember(m.reactionsJson) { parseReactionEntries(m.reactionsJson) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(m.id, m.deletedForAll) {
+                                if (!m.deletedForAll) {
+                                    detectHorizontalDragGestures(
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            val next = (rawDragPx + dragAmount).coerceIn(0f, maxDragPx)
+                                            rawDragPx = next
+                                        },
+                                        onDragEnd = {
+                                            if (rawDragPx >= triggerDragPx) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                setReplyFor(m)
+                                            }
+                                            rawDragPx = 0f
+                                        },
+                                        onDragCancel = { rawDragPx = 0f }
                                     )
-                                    Spacer(Modifier.height(2.dp))
                                 }
-                                if (m.deletedForAll) {
-                                    Text(
-                                        text = "This message was deleted",
-                                        color = TextMuted,
-                                        fontSize = 13.sp,
-                                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                            }
+                    ) {
+                        if (animDragPx > 12f) {
+                            Surface(
+                                color = CyanNeon.copy(alpha = (animDragPx / triggerDragPx).coerceIn(0.15f, 0.9f) * 0.25f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .size(30.dp)
+                                    .border(1.dp, CyanNeon.copy(alpha = 0.55f), CircleShape)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("\u21A9", color = CyanNeon, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer(translationX = animDragPx),
+                            horizontalAlignment = if (isSent) Alignment.End else Alignment.Start
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (isSent) Arrangement.End else Arrangement.Start,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                if (!isSent) {
+                                    SynloAvatar(
+                                        avatarData = if (!target.isAnon) target.avatarData else "",
+                                        seed = m.senderName,
+                                        initial = m.senderName.firstOrNull()?.uppercase() ?: "?",
+                                        sizeDp = 28,
+                                        cornerRadiusDp = -1,
+                                        textSizeSp = 11,
+                                        enablePreview = !target.isAnon,
+                                        previewTitle = m.senderName
                                     )
-                                } else {
-                                    val bmp = rememberDecodedDataUrlBitmap(m.imageData)
-                                    if (bmp != null) {
-                                        Image(
-                                            bitmap = bmp.asImageBitmap(),
-                                            contentDescription = "Photo",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(190.dp)
-                                                .clip(RoundedCornerShape(13.dp))
-                                                .combinedClickable(
-                                                    onClick = { previewImageBitmap = bmp },
-                                                    onLongClick = {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        selectedMessageForDelete = m
-                                                    }
-                                                )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = 285.dp)
+                                        .clip(bubbleShape)
+                                        .background(
+                                            if (m.deletedForAll) SolidColor(BgCard)
+                                            else if (isSent) Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1)))
+                                            else SolidColor(BgElevated)
                                         )
-                                        if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
-                                    }
-                                    if (m.content.isNotBlank()) {
-                                        RichMessageText(
-                                            rawText = m.content,
-                                            textColor = Color.White,
-                                            fontSize = 14.sp,
-                                            lineHeight = 19.sp,
-                                            onLongPress = {
+                                        .border(
+                                            1.dp,
+                                            if (m.deletedForAll) SolidColor(BorderGlass)
+                                            else if (isSent) SolidColor(Color.White.copy(alpha = 0.2f))
+                                            else LightCatcherBorder,
+                                            bubbleShape
+                                        )
+                                        .combinedClickable(
+                                            onClick = {},
+                                            onDoubleClick = {
+                                                if (!m.deletedForAll && !m.id.startsWith("local_")) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onReactMessage(m, "\u2764\uFE0F")
+                                                }
+                                            },
+                                            onLongClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 selectedMessageForDelete = m
                                             }
                                         )
-                                    }
-                                }
-                                if (timeLabel.isNotEmpty() || isSent) {
-                                    val (clockText, meridiemText) = splitClockAndMeridiem(timeLabel)
-                                    Row(
-                                        modifier = Modifier
-                                            .align(Alignment.End)
-                                            .padding(top = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (clockText.isNotEmpty()) {
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                                        if (!isSent) {
                                             Text(
-                                                text = buildAnnotatedString {
-                                                    append(clockText)
-                                                    if (meridiemText.isNotEmpty()) {
-                                                        append(" ")
-                                                        withStyle(
-                                                            SpanStyle(
-                                                                fontSize = 8.sp,
-                                                                fontWeight = FontWeight.Medium,
-                                                                color = Color.White.copy(alpha = 0.58f)
+                                                text = m.senderName,
+                                                color = CyanNeon,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                        }
+                                        if (m.deletedForAll) {
+                                            Text(
+                                                text = "This message was deleted",
+                                                color = TextMuted,
+                                                fontSize = 13.sp,
+                                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                            )
+                                        } else {
+                                            if (m.replyToId.isNotBlank()) {
+                                                Surface(
+                                                    color = Color.Black.copy(alpha = 0.24f),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(bottom = 6.dp)
+                                                        .clickable {
+                                                            for (i in 0 until pagedItems.itemCount) {
+                                                                if (pagedItems.peek(i)?.id == m.replyToId) {
+                                                                    scope.launch { listState.animateScrollToItem(i) }
+                                                                    break
+                                                                }
+                                                            }
+                                                        }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(3.dp)
+                                                                .height(28.dp)
+                                                                .clip(RoundedCornerShape(99.dp))
+                                                                .background(if (isSent) Color.White else CyanNeon)
+                                                        )
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = m.replyToSender.ifBlank { "Reply" },
+                                                                color = if (isSent) Color.White else CyanNeon,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
                                                             )
-                                                        ) {
-                                                            append(meridiemText)
+                                                            Text(
+                                                                text = m.replyToPreview.ifBlank { "Message" },
+                                                                color = Color.White.copy(alpha = 0.78f),
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
                                                         }
                                                     }
-                                                },
-                                                color = Color.White.copy(alpha = 0.68f),
-                                                fontSize = 10.sp
-                                            )
+                                                }
+                                            }
+                                            if (m.audioData.isNotBlank()) {
+                                                val thisPlaying = playingMsgId == m.id
+                                                val activeThisPlaying = thisPlaying && isAudioPlaying
+                                                val totalMs = if (thisPlaying && playDurationMs > 0L) playDurationMs else m.audioDurationMs.coerceAtLeast(1000L)
+                                                val progressRatio = if (thisPlaying && totalMs > 0L) (playProgressMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f
+                                                val bars = remember(m.id, m.audioWaveform) { parseWaveformBars(m.audioWaveform, 26) }
+                                                val speedLabel = when {
+                                                    playbackSpeed >= 1.9f -> "2x"
+                                                    playbackSpeed >= 1.4f -> "1.5x"
+                                                    else -> "1x"
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                                ) {
+                                                    Surface(
+                                                        color = if (isSent) Color.White.copy(alpha = 0.22f) else CyanNeon.copy(alpha = 0.22f),
+                                                        shape = CircleShape,
+                                                        modifier = Modifier
+                                                            .size(36.dp)
+                                                            .border(
+                                                                1.dp,
+                                                                if (isSent) Color.White.copy(alpha = 0.45f) else CyanNeon.copy(alpha = 0.5f),
+                                                                CircleShape
+                                                            )
+                                                            .bouncyClick { toggleVoicePlayback(m) }
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(
+                                                                text = if (activeThisPlaying) "\u23F8" else "\u25B6",
+                                                                color = Color.White,
+                                                                fontSize = 14.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(26.dp)
+                                                                .pointerInput(m.id, thisPlaying, totalMs) {
+                                                                    detectTapGestures { tapOffset ->
+                                                                        if (thisPlaying && activePlayer != null && size.width > 0) {
+                                                                            val r = (tapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                                            val seekPos = (totalMs * r).toInt()
+                                                                            runCatching {
+                                                                                activePlayer?.seekTo(seekPos)
+                                                                                playProgressMs = seekPos.toLong()
+                                                                            }
+                                                                        } else {
+                                                                            toggleVoicePlayback(m)
+                                                                        }
+                                                                    }
+                                                                },
+                                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            bars.forEachIndexed { barIdx, ampFrac ->
+                                                                val barRatio = barIdx.toFloat() / bars.size.toFloat()
+                                                                val filled = thisPlaying && barRatio <= progressRatio
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .weight(1f)
+                                                                        .height((6f + ampFrac * 18f).dp)
+                                                                        .clip(RoundedCornerShape(99.dp))
+                                                                        .background(
+                                                                            if (filled) CyanNeon
+                                                                            else Color.White.copy(alpha = if (isSent) 0.48f else 0.34f)
+                                                                        )
+                                                                )
+                                                            }
+                                                        }
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = if (thisPlaying && playProgressMs > 0L) formatVoiceDuration(playProgressMs) else formatVoiceDuration(totalMs),
+                                                                color = Color.White.copy(alpha = 0.78f),
+                                                                fontSize = 10.sp
+                                                            )
+                                                            Surface(
+                                                                color = Color.Black.copy(alpha = 0.28f),
+                                                                shape = RoundedCornerShape(99.dp),
+                                                                modifier = Modifier.clickable { cyclePlaybackSpeed() }
+                                                            ) {
+                                                                Text(
+                                                                    text = speedLabel,
+                                                                    color = CyanNeon,
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (m.content.isNotBlank() || m.imageData.isNotBlank()) {
+                                                    Spacer(Modifier.height(6.dp))
+                                                }
+                                            }
+                                            val bmp = rememberDecodedDataUrlBitmap(m.imageData)
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Photo",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(190.dp)
+                                                        .clip(RoundedCornerShape(13.dp))
+                                                        .combinedClickable(
+                                                            onClick = { previewImageBitmap = bmp },
+                                                            onDoubleClick = {
+                                                                if (!m.id.startsWith("local_")) {
+                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    onReactMessage(m, "\u2764\uFE0F")
+                                                                }
+                                                            },
+                                                            onLongClick = {
+                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                selectedMessageForDelete = m
+                                                            }
+                                                        )
+                                                )
+                                                if (m.content.isNotBlank()) Spacer(Modifier.height(6.dp))
+                                            }
+                                            if (m.content.isNotBlank()) {
+                                                RichMessageText(
+                                                    rawText = m.content,
+                                                    textColor = Color.White,
+                                                    fontSize = 14.sp,
+                                                    lineHeight = 19.sp,
+                                                    onDoubleTap = {
+                                                        if (!m.id.startsWith("local_")) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            onReactMessage(m, "\u2764\uFE0F")
+                                                        }
+                                                    },
+                                                    onLongPress = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        selectedMessageForDelete = m
+                                                    }
+                                                )
+                                            }
                                         }
-                                        if (isSent) {
-                                            MessageTicksIcon(state = m.deliveryState)
+                                        if (timeLabel.isNotEmpty() || isSent) {
+                                            val (clockText, meridiemText) = splitClockAndMeridiem(timeLabel)
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.End)
+                                                    .padding(top = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                if (clockText.isNotEmpty()) {
+                                                    Text(
+                                                        text = buildAnnotatedString {
+                                                            append(clockText)
+                                                            if (meridiemText.isNotEmpty()) {
+                                                                append(" ")
+                                                                withStyle(
+                                                                    SpanStyle(
+                                                                        fontSize = 8.sp,
+                                                                        fontWeight = FontWeight.Medium,
+                                                                        color = Color.White.copy(alpha = 0.58f)
+                                                                    )
+                                                                ) {
+                                                                    append(meridiemText)
+                                                                }
+                                                            }
+                                                        },
+                                                        color = Color.White.copy(alpha = 0.68f),
+                                                        fontSize = 10.sp
+                                                    )
+                                                }
+                                                if (isSent) {
+                                                    MessageTicksIcon(state = m.deliveryState)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (reactionsList.isNotEmpty() && !m.deletedForAll) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        start = if (isSent) 0.dp else 36.dp,
+                                        top = 3.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    reactionsList.forEach { (emoji, users) ->
+                                        val iReacted = myId in users
+                                        Surface(
+                                            color = if (iReacted) CyanNeon.copy(alpha = 0.2f) else BgCard,
+                                            shape = RoundedCornerShape(99.dp),
+                                            modifier = Modifier
+                                                .border(
+                                                    1.dp,
+                                                    if (iReacted) CyanNeon.copy(alpha = 0.65f) else BorderGlass,
+                                                    RoundedCornerShape(99.dp)
+                                                )
+                                                .clickable { onReactMessage(m, emoji) }
+                                        ) {
+                                            Text(
+                                                text = if (users.size > 1) "$emoji ${users.size}" else emoji,
+                                                color = TextPrimary,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -4478,6 +5173,61 @@ private fun ChatScreen(
                 }
             }
 
+            AnimatedVisibility(visible = replyTarget != null) {
+                val rep = replyTarget
+                if (rep != null) {
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(CyanNeon)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Replying to ${rep.sender}",
+                                    color = CyanNeon,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = rep.preview,
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = BgElevated,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clickable { replyTarget = null }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("\u2715", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = pendingImages.isNotEmpty()) {
                 val firstImg = pendingImages.firstOrNull().orEmpty()
                 val previewBmp = rememberDecodedDataUrlBitmap(firstImg)
@@ -4523,84 +5273,177 @@ private fun ChatScreen(
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .fillMaxWidth()
-                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(24.dp))
+                    .border(
+                        1.dp,
+                        if (isRecordingVoice) SolidColor(DangerSoft.copy(alpha = 0.65f)) else LightCatcherBorder,
+                        RoundedCornerShape(24.dp)
+                    )
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        color = BgElevated,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .border(1.dp, BorderGlass, CircleShape)
-                            .bouncyClick {
-                                val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                    type = "image/*"
-                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                }
-                                galleryPicker.launch(Intent.createChooser(pickIntent, "Select Photos"))
+                if (isRecordingVoice) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = DangerRed.copy(alpha = 0.18f),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .border(1.dp, DangerSoft.copy(alpha = 0.45f), CircleShape)
+                                .bouncyClick { stopVoiceRecording(send = false) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("\uD83D\uDDD1", fontSize = 15.sp)
                             }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            PhotoIcon(tint = TextPrimary)
                         }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp, vertical = 8.dp)
-                    ) {
-                        if (inputText.isEmpty()) {
-                            Text("Message...", color = TextMuted, fontSize = 14.sp)
-                        }
-                        BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
-                            cursorBrush = SolidColor(CyanNeon),
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(DangerSoft)
                         )
+                        Text(
+                            text = formatVoiceDuration(recordElapsedMs),
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val tail = recordedSamples.takeLast(22)
+                            tail.forEach { sample ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height((4f + (sample / 100f) * 18f).dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(CyanNeon)
+                                )
+                            }
+                            if (tail.isEmpty()) {
+                                Text("Recording voice...", color = TextMuted, fontSize = 12.sp)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(BrandGradient)
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                .bouncyClick { stopVoiceRecording(send = true) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SendArrowIcon(tint = Color.White)
+                        }
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (canSend) BrandGradient else SolidColor(BgElevated)
-                            )
-                            .border(
-                                1.dp,
-                                if (canSend) SolidColor(Color.White.copy(alpha = 0.25f)) else SolidColor(BorderGlass),
-                                CircleShape
-                            )
-                            .bouncyClick(enabled = canSend) {
-                                if (wasTypingSent) {
-                                    wasTypingSent = false
-                                    onTypingChanged(false)
-                                }
-                                val txt = inputText.trim()
-                                val imgs = pendingImages
-                                if (imgs.isNotEmpty()) {
-                                    imgs.forEachIndexed { index, imgData ->
-                                        onSend(if (index == 0) txt else "", imgData)
-                                    }
-                                    inputText = ""
-                                    pendingImages = emptyList()
-                                } else if (txt.isNotEmpty()) {
-                                    onSend(txt, "")
-                                    inputText = ""
-                                }
-                            },
-                        contentAlignment = Alignment.Center
+                } else {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SendArrowIcon(tint = if (canSend) Color.White else TextMuted)
+                        Surface(
+                            color = BgElevated,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .border(1.dp, BorderGlass, CircleShape)
+                                .bouncyClick {
+                                    val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                        type = "image/*"
+                                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                    }
+                                    galleryPicker.launch(Intent.createChooser(pickIntent, "Select Photos"))
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                PhotoIcon(tint = TextPrimary)
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp, vertical = 8.dp)
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text("Message...", color = TextMuted, fontSize = 14.sp)
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                                cursorBrush = SolidColor(CyanNeon),
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (canSend) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(BrandGradient)
+                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                    .bouncyClick {
+                                        if (wasTypingSent) {
+                                            wasTypingSent = false
+                                            onTypingChanged(false)
+                                        }
+                                        val txt = inputText.trim()
+                                        val imgs = pendingImages
+                                        val rep = replyTarget
+                                        replyTarget = null
+                                        if (imgs.isNotEmpty()) {
+                                            imgs.forEachIndexed { index, imgData ->
+                                                onSend(
+                                                    if (index == 0) txt else "",
+                                                    imgData,
+                                                    "",
+                                                    0L,
+                                                    "",
+                                                    if (index == 0) rep else null
+                                                )
+                                            }
+                                            inputText = ""
+                                            pendingImages = emptyList()
+                                        } else if (txt.isNotEmpty()) {
+                                            onSend(txt, "", "", 0L, "", rep)
+                                            inputText = ""
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SendArrowIcon(tint = Color.White)
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(BgElevated)
+                                    .border(1.dp, CyanNeon.copy(alpha = 0.45f), CircleShape)
+                                    .bouncyClick {
+                                        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                        if (granted) startVoiceRecording()
+                                        else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("\uD83C\uDFA4", fontSize = 17.sp)
+                            }
+                        }
                     }
                 }
             }

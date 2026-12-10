@@ -59,7 +59,16 @@ class SynloRepository private constructor(private val appContext: Context) {
         }
         val dec = SynloCrypto.decryptEnvelope(appContext, myUserId, msg.content)
         return if (dec != null) {
-            msg.copy(content = dec.content, imageData = dec.imageData) to msg.content
+            msg.copy(
+                content = dec.content,
+                imageData = dec.imageData.ifBlank { msg.imageData },
+                audioData = dec.audioData.ifBlank { msg.audioData },
+                audioDurationMs = if (dec.audioDurationMs > 0L) dec.audioDurationMs else msg.audioDurationMs,
+                audioWaveform = dec.audioWaveform.ifBlank { msg.audioWaveform },
+                replyToId = dec.replyToId.ifBlank { msg.replyToId },
+                replyToSender = dec.replyToSender.ifBlank { msg.replyToSender },
+                replyToPreview = dec.replyToPreview.ifBlank { msg.replyToPreview }
+            ) to msg.content
         } else {
             msg.copy(content = "Encrypted message (unable to decrypt on this device)") to msg.content
         }
@@ -192,7 +201,13 @@ class SynloRepository private constructor(private val appContext: Context) {
         ciphertext: String,
         imageData: String,
         createdAt: String,
-        nonce: String
+        nonce: String,
+        replyToId: String = "",
+        replyToSender: String = "",
+        replyToPreview: String = "",
+        audioData: String = "",
+        audioDurationMs: Long = 0L,
+        audioWaveform: String = ""
     ) {
         val now = System.currentTimeMillis()
         val entity = MessageEntity(
@@ -208,7 +223,14 @@ class SynloRepository private constructor(private val appContext: Context) {
             status = "SENDING",
             clientNonce = nonce,
             deletedForAll = false,
-            serverSeq = now
+            serverSeq = now,
+            reactionsJson = "{}",
+            replyToId = replyToId,
+            replyToSender = replyToSender,
+            replyToPreview = replyToPreview,
+            audioData = audioData,
+            audioDurationMs = audioDurationMs,
+            audioWaveform = audioWaveform
         )
         messageDao.upsert(entity)
         conversationDao.updateOnMessage(
@@ -323,10 +345,15 @@ class SynloRepository private constructor(private val appContext: Context) {
         if (m == null) return ""
         return when {
             m.deletedForAll -> "This message was deleted"
+            m.audioData.isNotBlank() -> "Voice message"
             m.content.isNotBlank() && !m.content.startsWith("synlo_e2ee:v1:") -> m.content.take(140)
             m.imageData.isNotBlank() -> "Sent a photo"
             else -> ""
         }
+    }
+
+    suspend fun updateMessageReactions(messageId: String, reactionsJson: String) {
+        messageDao.updateReactions(messageId, reactionsJson.ifBlank { "{}" })
     }
 
     suspend fun markDeleted(messageId: String, mode: String, roomCode: String) {
@@ -358,6 +385,7 @@ class SynloRepository private constructor(private val appContext: Context) {
     private fun previewForEntity(msg: MessageEntity?, fallbackUsername: String): String = when {
         msg == null -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
         msg.deletedForAll -> "This message was deleted"
+        msg.audioData.isNotBlank() -> if (msg.content.isNotBlank()) "\uD83C\uDFA4 ${msg.content}" else "\uD83C\uDFA4 Voice message"
         msg.content.isNotBlank() -> msg.content
         msg.imageData.isNotBlank() -> "Photo"
         else -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
@@ -441,6 +469,13 @@ private fun ChatMessage.toEntity(
         status = mappedStatus,
         clientNonce = clientNonce,
         deletedForAll = deletedForAll,
-        serverSeq = seq
+        serverSeq = seq,
+        reactionsJson = reactionsJson.ifBlank { "{}" },
+        replyToId = replyToId,
+        replyToSender = replyToSender,
+        replyToPreview = replyToPreview,
+        audioData = audioData,
+        audioDurationMs = audioDurationMs,
+        audioWaveform = audioWaveform
     )
 }

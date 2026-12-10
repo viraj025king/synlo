@@ -12,6 +12,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "conversations")
@@ -51,7 +53,14 @@ data class MessageEntity(
     val status: String = "DELIVERED", // SENDING, SENT, DELIVERED, READ
     val clientNonce: String = "",
     val deletedForAll: Boolean = false,
-    val serverSeq: Long = 0L
+    val serverSeq: Long = 0L,
+    val reactionsJson: String = "{}",
+    val replyToId: String = "",
+    val replyToSender: String = "",
+    val replyToPreview: String = "",
+    val audioData: String = "",
+    val audioDurationMs: Long = 0L,
+    val audioWaveform: String = ""
 )
 
 @Dao
@@ -126,8 +135,11 @@ interface MessageDao {
     @Query("UPDATE messages SET status = 'READ' WHERE conversationId = :conversationId AND senderId = :myId AND status != 'SENDING'")
     suspend fun markOutgoingRead(conversationId: String, myId: String)
 
-    @Query("UPDATE messages SET content = '', ciphertext = '', imageData = '', deletedForAll = 1 WHERE id = :messageId")
+    @Query("UPDATE messages SET content = '', ciphertext = '', imageData = '', audioData = '', audioDurationMs = 0, audioWaveform = '', reactionsJson = '{}', deletedForAll = 1 WHERE id = :messageId")
     suspend fun markDeletedForAll(messageId: String)
+
+    @Query("UPDATE messages SET reactionsJson = :reactionsJson WHERE id = :messageId")
+    suspend fun updateReactions(messageId: String, reactionsJson: String)
 
     @Query("DELETE FROM messages WHERE id = :messageId")
     suspend fun deleteById(messageId: String)
@@ -144,7 +156,7 @@ interface MessageDao {
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SynloDatabase : RoomDatabase() {
@@ -155,6 +167,18 @@ abstract class SynloDatabase : RoomDatabase() {
         @Volatile
         private var instance: SynloDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN reactionsJson TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL("ALTER TABLE messages ADD COLUMN replyToId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN replyToSender TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN replyToPreview TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN audioData TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN audioDurationMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN audioWaveform TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun get(context: Context): SynloDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -162,6 +186,7 @@ abstract class SynloDatabase : RoomDatabase() {
                     SynloDatabase::class.java,
                     "synlo_offline.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

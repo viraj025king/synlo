@@ -15,7 +15,13 @@ import java.nio.charset.StandardCharsets
 
 data class DecryptedPayload(
     val content: String,
-    val imageData: String
+    val imageData: String,
+    val audioData: String = "",
+    val audioDurationMs: Long = 0L,
+    val audioWaveform: String = "",
+    val replyToId: String = "",
+    val replyToSender: String = "",
+    val replyToPreview: String = ""
 )
 
 object SynloCrypto {
@@ -81,7 +87,13 @@ object SynloCrypto {
         myUserId: String,
         peerPublicKeyEncoded: String,
         plaintext: String,
-        imageData: String = ""
+        imageData: String = "",
+        audioData: String = "",
+        audioDurationMs: Long = 0L,
+        audioWaveform: String = "",
+        replyToId: String = "",
+        replyToSender: String = "",
+        replyToPreview: String = ""
     ): String? {
         if (myUserId.isBlank() || peerPublicKeyEncoded.isBlank()) return null
         return runCatching {
@@ -89,9 +101,20 @@ object SynloCrypto {
             val peerHandle = parsePublicKeyHandle(peerPublicKeyEncoded) ?: return null
             val myPubHandle = getOrCreateKeysetHandle(context, myUserId).publicKeysetHandle
 
-            val innerJson = JSONObject()
+            val innerObj = JSONObject()
                 .put("t", plaintext)
                 .put("i", imageData)
+            if (audioData.isNotBlank()) {
+                innerObj.put("a", audioData)
+                innerObj.put("ad", audioDurationMs)
+                innerObj.put("aw", audioWaveform)
+            }
+            if (replyToId.isNotBlank()) {
+                innerObj.put("ri", replyToId)
+                innerObj.put("rs", replyToSender)
+                innerObj.put("rp", replyToPreview)
+            }
+            val innerJson = innerObj
                 .toString()
                 .toByteArray(StandardCharsets.UTF_8)
 
@@ -135,7 +158,13 @@ object SynloCrypto {
                     val inner = JSONObject(String(plainBytes, StandardCharsets.UTF_8))
                     return DecryptedPayload(
                         content = inner.optString("t", ""),
-                        imageData = inner.optString("i", "")
+                        imageData = inner.optString("i", ""),
+                        audioData = inner.optString("a", ""),
+                        audioDurationMs = inner.optLong("ad", 0L),
+                        audioWaveform = inner.optString("aw", ""),
+                        replyToId = inner.optString("ri", ""),
+                        replyToSender = inner.optString("rs", ""),
+                        replyToPreview = inner.optString("rp", "")
                     )
                 }
             }

@@ -82,7 +82,14 @@ data class ChatMessage(
     val createdAt: String,
     val deliveryState: DeliveryState = DeliveryState.DELIVERED,
     val clientNonce: String = "",
-    val deletedForAll: Boolean = false
+    val deletedForAll: Boolean = false,
+    val reactionsJson: String = "{}",
+    val replyToId: String = "",
+    val replyToSender: String = "",
+    val replyToPreview: String = "",
+    val audioData: String = "",
+    val audioDurationMs: Long = 0L,
+    val audioWaveform: String = ""
 )
 
 data class ActiveChatTarget(
@@ -463,6 +470,7 @@ object SynloApi {
         onSeenReceipt: (String) -> Unit,
         onMessageDeleted: (String) -> Unit = {},
         onTyping: (clientId: String, senderName: String, isTyping: Boolean) -> Unit = { _, _, _ -> },
+        onReaction: (messageId: String, reactionsJson: String) -> Unit = { _, _ -> },
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder().url("$WS_BASE_URL/ws/$roomCode?$query").build()
@@ -492,6 +500,11 @@ object SynloApi {
                         val sName = obj.optString("sender_name", "")
                         val typing = obj.optBoolean("is_typing", false)
                         if (cid.isNotBlank()) onTyping(cid, sName, typing)
+                    }
+                    "reaction" -> {
+                        val mid = obj.optString("message_id", "")
+                        val rJson = obj.optString("reactions_json", "{}")
+                        if (mid.isNotBlank()) onReaction(mid, rJson)
                     }
                 }
             }
@@ -602,7 +615,14 @@ object SynloApi {
             createdAt = m.optString("created_at", ""),
             deliveryState = if (isSeenFlag) DeliveryState.SEEN else DeliveryState.DELIVERED,
             clientNonce = m.optString("client_nonce", ""),
-            deletedForAll = m.optInt("deleted_for_all", 0) == 1 || m.optBoolean("deleted_for_all", false)
+            deletedForAll = m.optInt("deleted_for_all", 0) == 1 || m.optBoolean("deleted_for_all", false),
+            reactionsJson = m.optString("reactions_json", "{}").ifBlank { "{}" },
+            replyToId = m.optString("reply_to_id", ""),
+            replyToSender = m.optString("reply_to_sender", ""),
+            replyToPreview = m.optString("reply_to_preview", ""),
+            audioData = m.optString("audio_data", ""),
+            audioDurationMs = m.optLong("audio_duration_ms", 0L),
+            audioWaveform = m.optString("audio_waveform", "")
         )
     }
 
