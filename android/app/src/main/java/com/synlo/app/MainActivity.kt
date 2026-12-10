@@ -5,6 +5,8 @@ import android.media.MediaRecorder
 import android.media.PlaybackParams
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import java.io.File
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.zIndex
 
 import androidx.compose.foundation.combinedClickable
@@ -204,48 +206,30 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val BgVoid = Color(0xFF05070D)
-private val BgGlass = Color(0xCC101626)
-private val BgCard = Color(0xE6141C30)
-private val BgElevated = Color(0xFF1B253E)
-private val BorderGlass = Color(0x476378A8)
-private val BorderGlow = Color(0x8838BDF8)
-private val IndigoCore = Color(0xFF4F46E5)
-private val VioletGlow = Color(0xFF7C3AED)
-private val CyanNeon = Color(0xFF38BDF8)
-private val EmeraldLive = Color(0xFF22C55E)
-private val PurpleSeen = Color(0xFFC084FC)
-private val TickGray = Color(0xFFCBD5E1)
-private val DangerRed = Color(0xFFDC2626)
-private val DangerSoft = Color(0xFFF87171)
-private val TextPrimary = Color(0xFFF8FAFC)
-private val TextSecondary = Color(0xFFCBD5E1)
-private val TextMuted = Color(0xFF8A99B8)
+private val BgVoid: Color @Composable get() = SynloTheme.colors.bgVoid
+private val BgGlass: Color @Composable get() = SynloTheme.colors.bgGlass
+private val BgCard: Color @Composable get() = SynloTheme.colors.bgCard
+private val BgElevated: Color @Composable get() = SynloTheme.colors.bgElevated
+private val BorderGlass: Color @Composable get() = SynloTheme.colors.borderGlass
+private val BorderGlow: Color @Composable get() = SynloTheme.colors.borderGlow
+private val IndigoCore: Color @Composable get() = SynloTheme.colors.accentPrimary
+private val VioletGlow: Color @Composable get() = SynloTheme.colors.accentSecondary
+private val CyanNeon: Color @Composable get() = SynloTheme.colors.accentTertiary
+private val EmeraldLive: Color @Composable get() = SynloTheme.colors.emeraldLive
+private val PurpleSeen: Color @Composable get() = SynloTheme.colors.seenTick
+private val TickGray: Color @Composable get() = SynloTheme.colors.deliveredTick
+private val DangerRed: Color @Composable get() = SynloTheme.colors.dangerRed
+private val DangerSoft: Color @Composable get() = SynloTheme.colors.dangerSoft
+private val TextPrimary: Color @Composable get() = SynloTheme.colors.textPrimary
+private val TextSecondary: Color @Composable get() = SynloTheme.colors.textSecondary
+private val TextMuted: Color @Composable get() = SynloTheme.colors.textMuted
+private val OnAccent: Color @Composable get() = SynloTheme.colors.onAccent
 
-private val BrandGradient = Brush.linearGradient(
-    colors = listOf(IndigoCore, VioletGlow, CyanNeon)
-)
+private val BrandGradient: Brush @Composable get() = SynloTheme.colors.brandGradient
+private val LightCatcherBorder: Brush @Composable get() = SynloTheme.colors.lightCatcherBorder
 
-private val LightCatcherBorder = Brush.linearGradient(
-    colors = listOf(
-        Color.White.copy(alpha = 0.22f),
-        CyanNeon.copy(alpha = 0.18f),
-        Color.White.copy(alpha = 0.05f)
-    )
-)
-
-private val AvatarPalettes = listOf(
-    listOf(Color(0xFF4F46E5), Color(0xFF38BDF8)),
-    listOf(Color(0xFF7C3AED), Color(0xFFEC4899)),
-    listOf(Color(0xFF0284C7), Color(0xFF2DD4BF)),
-    listOf(Color(0xFF6366F1), Color(0xFFA855F7)),
-    listOf(Color(0xFF0EA5E9), Color(0xFF818CF8))
-)
-
-private fun avatarBrushFor(seed: String): Brush {
-    val idx = abs(seed.hashCode()) % AvatarPalettes.size
-    return Brush.linearGradient(AvatarPalettes[idx])
-}
+@Composable
+private fun avatarBrushFor(seed: String): Brush = SynloTheme.colors.avatarBrushFor(seed)
 
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -429,7 +413,8 @@ private fun RichMessageText(
             }
         }
     }
-    val annotated = remember(normalized, textColor, linkColor) {
+    val codeBg = SynloTheme.colors.bgCard.copy(alpha = 0.45f)
+    val annotated = remember(normalized, textColor, linkColor, codeBg) {
         androidx.compose.ui.text.buildAnnotatedString {
             val tokenRegex = Regex(
                 """(https?://[^\s)]+)|(\*\*\*(.+?)\*\*\*)|(\*\*(.+?)\*\*)|(__(.+?)__)|(\*(.+?)\*)|(_(.+?)_)|(~~(.+?)~~)|(`([^`]+)`)"""
@@ -508,8 +493,8 @@ private fun RichMessageText(
                         pushStyle(
                             androidx.compose.ui.text.SpanStyle(
                                 fontFamily = FontFamily.Monospace,
-                                background = Color(0x33000000),
-                                color = CyanNeon
+                                background = codeBg,
+                                color = linkColor
                             )
                         )
                         append(" $code ")
@@ -563,21 +548,24 @@ private fun synloFieldColors() = OutlinedTextFieldDefaults.colors(
 
 @Composable
 private fun NebulaBackground() {
+    val palette = SynloTheme.colors
     val infinite = rememberInfiniteTransition(label = "nebula")
     val drift by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(9000, easing = FastOutSlowInEasing),
+            animation = tween(9500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "nebulaDrift"
     )
     Canvas(modifier = Modifier.fillMaxSize()) {
-        drawRect(color = BgVoid)
+        drawRect(color = palette.bgVoid)
+        val glowAlpha1 = if (palette.isDark) 0.24f else 0.14f
+        val glowAlpha2 = if (palette.isDark) 0.16f else 0.10f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(IndigoCore.copy(alpha = 0.24f), Color.Transparent),
+                colors = listOf(palette.accentPrimary.copy(alpha = glowAlpha1), Color.Transparent),
                 center = Offset(size.width * (0.18f + drift * 0.12f), size.height * 0.12f),
                 radius = size.width * 0.85f
             ),
@@ -586,12 +574,25 @@ private fun NebulaBackground() {
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(CyanNeon.copy(alpha = 0.14f), Color.Transparent),
+                colors = listOf(palette.accentTertiary.copy(alpha = glowAlpha2), Color.Transparent),
                 center = Offset(size.width * (0.86f - drift * 0.14f), size.height * 0.78f),
                 radius = size.width * 0.9f
             ),
             radius = size.width * 0.9f,
             center = Offset(size.width * (0.86f - drift * 0.14f), size.height * 0.78f)
+        )
+        val arcColor = (if (palette.isDark) Color.White else palette.accentPrimary).copy(alpha = 0.045f)
+        drawCircle(
+            color = arcColor,
+            radius = size.width * 0.62f,
+            center = Offset(size.width * 0.92f, size.height * 0.16f),
+            style = Stroke(width = 1.dp.toPx())
+        )
+        drawCircle(
+            color = palette.accentTertiary.copy(alpha = 0.05f),
+            radius = size.width * 0.78f,
+            center = Offset(size.width * 0.10f, size.height * 0.88f),
+            style = Stroke(width = 1.dp.toPx())
         )
     }
 }
@@ -605,6 +606,7 @@ private fun GradientActionButton(
     enabled: Boolean = true,
     danger: Boolean = false
 ) {
+    val palette = SynloTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
@@ -617,13 +619,18 @@ private fun GradientActionButton(
         label = "ctaScale"
     )
     val bgBrush = when {
-        danger -> Brush.linearGradient(listOf(DangerRed, Color(0xFFB91C1C)))
-        !enabled -> Brush.linearGradient(listOf(BgElevated, BgElevated))
-        else -> Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1), Color(0xFF0EA5E9)))
+        danger -> Brush.linearGradient(listOf(palette.dangerRed, palette.dangerRed.copy(alpha = 0.82f)))
+        !enabled -> SolidColor(palette.bgElevated)
+        else -> palette.brandGradient
+    }
+    val fgColor = when {
+        danger -> Color.White
+        enabled -> palette.onAccent
+        else -> palette.textMuted
     }
     Box(
         modifier = modifier
-            .height(52.dp)
+            .height(50.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -632,7 +639,7 @@ private fun GradientActionButton(
             .background(bgBrush)
             .border(
                 width = 1.dp,
-                brush = if (enabled) LightCatcherBorder else SolidColor(BorderGlass),
+                brush = if (enabled) palette.lightCatcherBorder else SolidColor(palette.borderGlass),
                 shape = RoundedCornerShape(16.dp)
             )
             .clickable(
@@ -652,15 +659,15 @@ private fun GradientActionButton(
         ) {
             if (loading) {
                 CircularProgressIndicator(
-                    color = Color.White,
+                    color = fgColor,
                     strokeWidth = 2.2.dp,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(10.dp))
             }
             Text(
                 text = text,
-                color = if (enabled) Color.White else TextMuted,
+                color = fgColor,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 15.sp,
                 maxLines = 1,
@@ -722,7 +729,19 @@ private fun SynloMobileApp(
     onConsumeNotificationNav: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
+    var activeThemeId by remember {
+        mutableStateOf(prefs.getString("app_theme_id", SynloThemes.ObsidianNeon.id).orEmpty())
+    }
+    val activePalette = remember(activeThemeId) { SynloThemes.byId(activeThemeId) }
+    SideEffect {
+        val window = (view.context as? android.app.Activity)?.window
+        if (window != null) {
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !activePalette.isDark
+        }
+    }
+    ProvideSynloTheme(palette = activePalette) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
 
@@ -884,7 +903,7 @@ private fun SynloMobileApp(
                     showUpdateDialog = true
                 }
             } else if (manual) {
-                statusMessage = "You're on the latest version (v${BuildConfig.VERSION_NAME}) \u2713"
+                statusMessage = "You're on the latest version (v${BuildConfig.VERSION_NAME})"
             }
         } finally {
             checkingUpdate = false
@@ -1753,7 +1772,7 @@ private fun SynloMobileApp(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = if (downloadStarted) "Almost Done!" else "Update Ready \u2022 v${upd.versionName}",
+                        text = if (downloadStarted) "Almost Done" else "Update Ready • v${upd.versionName}",
                         color = CyanNeon,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
@@ -1824,13 +1843,13 @@ private fun SynloMobileApp(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "1. Tap \"Download\" (or \"Download anyway\") if asked.",
+                                    text = "1. Tap Download (or Download anyway) if your browser asks.",
                                     color = TextPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "2. When finished, tap \"Open\" at the bottom \u2192 then tap \"Update\".",
+                                    text = "2. When finished, tap Open at the bottom, then tap Update.",
                                     color = TextPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium
@@ -1848,11 +1867,13 @@ private fun SynloMobileApp(
                                     statusMessage = "Check your Downloads app or browser notification bar"
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = OnAccent),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Open Downloads Folder", fontWeight = FontWeight.Bold, color = Color.White)
+                            DownloadIcon(tint = OnAccent, size = 15.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Downloads Folder", fontWeight = FontWeight.Bold, color = OnAccent)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1883,6 +1904,11 @@ private fun SynloMobileApp(
                                 preloadedChats = preloadedChats,
                                 availableUpdate = availableUpdate,
                                 checkingUpdate = checkingUpdate,
+                                activeThemeId = activeThemeId,
+                                onSelectTheme = { chosenId ->
+                                    activeThemeId = chosenId
+                                    prefs.edit().putString("app_theme_id", chosenId).apply()
+                                },
                                 onShowUpdateDialog = { showUpdateDialog = true },
                                 onCheckForUpdates = {
                                     scope.launch { runUpdateCheck(manual = true) }
@@ -2045,7 +2071,7 @@ private fun SynloMobileApp(
             ) {
                 if (statusMessage != null) {
                     Surface(
-                        color = Color(0xF0151F36),
+                        color = BgCard,
                         shape = RoundedCornerShape(99.dp),
                         modifier = Modifier
                             .border(1.dp, BorderGlow, RoundedCornerShape(99.dp))
@@ -2056,12 +2082,7 @@ private fun SynloMobileApp(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(CyanNeon)
-                            )
+                            SparkleIcon(tint = CyanNeon, size = 14.dp)
                             Text(
                                 text = statusMessage.orEmpty(),
                                 color = TextPrimary,
@@ -2085,6 +2106,7 @@ private fun SynloMobileApp(
                 requestCallStart("__ACCEPT__", "", callManager.isVideoCall)
             }
         )
+    }
     }
 }
 
@@ -2175,7 +2197,7 @@ private fun FullScreenImagePreviewDialog(
                                 .clickable { onDismiss() }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text("✕", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                CloseIcon(tint = Color.White, size = 16.dp)
                             }
                         }
                         Column {
@@ -2220,15 +2242,22 @@ private fun FullScreenImagePreviewDialog(
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (savedConfirm) Color(0xFF10B981) else CyanNeon,
-                            contentColor = Color(0xFF041019)
+                            containerColor = if (savedConfirm) EmeraldLive else IndigoCore,
+                            contentColor = OnAccent
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
+                        if (savedConfirm) {
+                            CheckIcon(tint = OnAccent, size = 14.dp)
+                        } else {
+                            DownloadIcon(tint = OnAccent, size = 14.dp)
+                        }
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (savedConfirm) "Saved ✓" else "Save to Gallery",
+                            text = if (savedConfirm) "Saved" else "Save to Gallery",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = OnAccent
                         )
                     }
                 }
@@ -2315,162 +2344,6 @@ private fun SynloAvatar(
 }
 
 @Composable
-private fun BrandHexBadge(sizeDp: Int = 38) {
-    Box(
-        modifier = Modifier
-            .size(sizeDp.dp)
-            .clip(RoundedCornerShape((sizeDp * 0.34f).dp))
-            .background(BrandGradient)
-            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape((sizeDp * 0.34f).dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size((sizeDp * 0.56f).dp)) {
-            val w = size.width
-            val h = size.height
-            val hex = Path().apply {
-                moveTo(w * 0.5f, h * 0.08f)
-                lineTo(w * 0.9f, h * 0.3f)
-                lineTo(w * 0.9f, h * 0.7f)
-                lineTo(w * 0.5f, h * 0.92f)
-                lineTo(w * 0.1f, h * 0.7f)
-                lineTo(w * 0.1f, h * 0.3f)
-                close()
-            }
-            drawPath(hex, color = Color.White, style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Round))
-            drawCircle(color = Color.White, radius = w * 0.14f, center = Offset(w * 0.5f, h * 0.5f))
-        }
-    }
-}
-
-@Composable
-private fun SettingsGearIcon(tint: Color = TextSecondary) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val innerR = size.minDimension * 0.17f
-        val outerR = size.minDimension * 0.31f
-        val toothStart = size.minDimension * 0.33f
-        val toothEnd = size.minDimension * 0.44f
-        drawCircle(color = tint, radius = outerR, center = Offset(cx, cy), style = Stroke(width = 1.9.dp.toPx()))
-        drawCircle(color = tint, radius = innerR, center = Offset(cx, cy), style = Stroke(width = 1.6.dp.toPx()))
-        for (i in 0 until 8) {
-            val angle = Math.toRadians((i * 45).toDouble())
-            val cosA = cos(angle).toFloat()
-            val sinA = sin(angle).toFloat()
-            drawLine(
-                color = tint,
-                start = Offset(cx + cosA * toothStart, cy + sinA * toothStart),
-                end = Offset(cx + cosA * toothEnd, cy + sinA * toothEnd),
-                strokeWidth = 2.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlusIcon(tint: Color = Color.White) {
-    Canvas(modifier = Modifier.size(16.dp)) {
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val r = size.minDimension * 0.34f
-        drawLine(tint, Offset(cx - r, cy), Offset(cx + r, cy), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
-        drawLine(tint, Offset(cx, cy - r), Offset(cx, cy + r), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
-    }
-}
-
-@Composable
-private fun GhostMaskIcon(tint: Color = CyanNeon) {
-    Canvas(modifier = Modifier.size(16.dp)) {
-        val w = size.width
-        val h = size.height
-        val dome = Path().apply {
-            moveTo(w * 0.22f, h * 0.84f)
-            lineTo(w * 0.22f, h * 0.45f)
-            quadraticTo(w * 0.22f, h * 0.14f, w * 0.5f, h * 0.14f)
-            quadraticTo(w * 0.78f, h * 0.14f, w * 0.78f, h * 0.45f)
-            lineTo(w * 0.78f, h * 0.84f)
-            lineTo(w * 0.64f, h * 0.72f)
-            lineTo(w * 0.5f, h * 0.84f)
-            lineTo(w * 0.36f, h * 0.72f)
-            close()
-        }
-        drawPath(dome, color = tint, style = Stroke(width = 1.7.dp.toPx(), join = StrokeJoin.Round))
-        drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.4f, h * 0.46f))
-        drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.6f, h * 0.46f))
-    }
-}
-
-@Composable
-private fun SearchIcon(tint: Color = TextMuted) {
-    Canvas(modifier = Modifier.size(16.dp)) {
-        val r = size.minDimension * 0.31f
-        val c = Offset(size.width * 0.44f, size.height * 0.44f)
-        drawCircle(tint, radius = r, center = c, style = Stroke(width = 1.8.dp.toPx()))
-        drawLine(
-            color = tint,
-            start = Offset(c.x + r * 0.72f, c.y + r * 0.72f),
-            end = Offset(size.width * 0.86f, size.height * 0.86f),
-            strokeWidth = 2.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-    }
-}
-
-@Composable
-private fun BackArrowIcon(tint: Color = TextPrimary) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val w = size.width
-        val h = size.height
-        drawLine(tint, Offset(w * 0.82f, h * 0.5f), Offset(w * 0.2f, h * 0.5f), 2.dp.toPx(), StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.45f, h * 0.24f), Offset(w * 0.18f, h * 0.5f), 2.dp.toPx(), StrokeCap.Round)
-        drawLine(tint, Offset(w * 0.45f, h * 0.76f), Offset(w * 0.18f, h * 0.5f), 2.dp.toPx(), StrokeCap.Round)
-    }
-}
-
-@Composable
-private fun SendArrowIcon(tint: Color = Color.White) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.16f, h * 0.18f)
-            lineTo(w * 0.88f, h * 0.5f)
-            lineTo(w * 0.16f, h * 0.82f)
-            lineTo(w * 0.28f, h * 0.5f)
-            close()
-        }
-        drawPath(path, color = tint)
-    }
-}
-
-@Composable
-private fun PhotoIcon(tint: Color = TextPrimary) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val w = size.width
-        val h = size.height
-        val pad = w * 0.12f
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(pad, pad),
-            size = Size(w - pad * 2f, h - pad * 2f),
-            cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
-            style = Stroke(width = 1.8.dp.toPx())
-        )
-        drawCircle(color = tint, radius = w * 0.08f, center = Offset(w * 0.36f, h * 0.36f))
-        val mountain = Path().apply {
-            moveTo(pad + 2f, h - pad - 2f)
-            lineTo(w * 0.44f, h * 0.54f)
-            lineTo(w * 0.64f, h * 0.72f)
-            lineTo(w * 0.78f, h * 0.58f)
-            lineTo(w - pad - 2f, h - pad - 2f)
-            close()
-        }
-        drawPath(mountain, color = tint.copy(alpha = 0.85f))
-    }
-}
-
-@Composable
 private fun BootScreen(bootText: String, progress: Float) {
     val infiniteTransition = rememberInfiniteTransition(label = "boot")
     val outerAngle by infiniteTransition.animateFloat(
@@ -2514,16 +2387,17 @@ private fun BootScreen(bootText: String, progress: Float) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(modifier = Modifier.size(104.dp), contentAlignment = Alignment.Center) {
+                    val bootPalette = SynloTheme.colors
                     Box(
                         modifier = Modifier
                             .size(92.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
-                            .background(IndigoCore.copy(alpha = 0.25f))
+                            .background(bootPalette.accentPrimary.copy(alpha = 0.25f))
                     )
                     Canvas(modifier = Modifier.size(96.dp).rotate(outerAngle)) {
                         drawArc(
-                            brush = Brush.sweepGradient(listOf(IndigoCore, CyanNeon, Color.Transparent)),
+                            brush = Brush.sweepGradient(listOf(bootPalette.accentPrimary, bootPalette.accentTertiary, Color.Transparent)),
                             startAngle = 0f,
                             sweepAngle = 240f,
                             useCenter = false,
@@ -2532,7 +2406,7 @@ private fun BootScreen(bootText: String, progress: Float) {
                     }
                     Canvas(modifier = Modifier.size(76.dp).rotate(innerAngle)) {
                         drawArc(
-                            brush = Brush.sweepGradient(listOf(CyanNeon, VioletGlow, Color.Transparent)),
+                            brush = Brush.sweepGradient(listOf(bootPalette.accentTertiary, bootPalette.accentSecondary, Color.Transparent)),
                             startAngle = 90f,
                             sweepAngle = 210f,
                             useCenter = false,
@@ -2554,7 +2428,7 @@ private fun BootScreen(bootText: String, progress: Float) {
                         .height(6.dp)
                         .clip(RoundedCornerShape(99.dp)),
                     color = CyanNeon,
-                    trackColor = Color.White.copy(alpha = 0.1f)
+                    trackColor = BgElevated
                 )
             }
         }
@@ -2686,7 +2560,7 @@ private fun AuthEntryScreen(
                     ) {
                         Text(
                             text = label,
-                            color = if (selected) Color.White else TextSecondary,
+                            color = if (selected) OnAccent else TextSecondary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -2919,6 +2793,8 @@ private fun InboxScreen(
     preloadedChats: Map<String, List<ChatMessage>>,
     availableUpdate: AppUpdateInfo? = null,
     checkingUpdate: Boolean = false,
+    activeThemeId: String = SynloThemes.ObsidianNeon.id,
+    onSelectTheme: (String) -> Unit = {},
     onShowUpdateDialog: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     addingFriend: Boolean,
@@ -3159,6 +3035,100 @@ private fun InboxScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PaletteIcon(tint = CyanNeon, size = 16.dp)
+                                Text(
+                                    text = "Appearance & Theme",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "Switch Synlo's full interface palette anytime.",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(SynloThemes.all, key = { it.id }) { themeItem ->
+                                    val selected = themeItem.id == activeThemeId
+                                    Surface(
+                                        color = themeItem.bgCard,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .width(126.dp)
+                                            .border(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) themeItem.accentTertiary else themeItem.borderGlass,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .bouncyClick { onSelectTheme(themeItem.id) }
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(themeItem.brandGradient)
+                                                )
+                                                if (selected) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .clip(CircleShape)
+                                                            .background(themeItem.accentTertiary),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        CheckIcon(tint = themeItem.onAccent, size = 12.dp)
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = themeItem.name,
+                                                color = themeItem.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (themeItem.isDark) "Dark" else "Daylight",
+                                                color = themeItem.textMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -3295,6 +3265,100 @@ private fun InboxScreen(
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(if (savingProfile) "Saving..." else "Save Profile")
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PaletteIcon(tint = CyanNeon, size = 16.dp)
+                                Text(
+                                    text = "Appearance & Theme",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "Switch Synlo's full interface palette anytime.",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(SynloThemes.all, key = { it.id }) { themeItem ->
+                                    val selected = themeItem.id == activeThemeId
+                                    Surface(
+                                        color = themeItem.bgCard,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .width(126.dp)
+                                            .border(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) themeItem.accentTertiary else themeItem.borderGlass,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .bouncyClick { onSelectTheme(themeItem.id) }
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(themeItem.brandGradient)
+                                                )
+                                                if (selected) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .clip(CircleShape)
+                                                            .background(themeItem.accentTertiary),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        CheckIcon(tint = themeItem.onAccent, size = 12.dp)
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = themeItem.name,
+                                                color = themeItem.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (themeItem.isDark) "Dark" else "Daylight",
+                                                color = themeItem.textMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -3628,25 +3692,31 @@ private fun InboxScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SparkleIcon(tint = CyanNeon, size = 14.dp)
+                                    Text(
+                                        text = "Synlo v${availableUpdate.versionName} is ready",
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Text(
-                                    text = "Synlo v${availableUpdate.versionName} is ready",
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Tap to update in 2 easy steps",
+                                    text = "Tap to update in 2 simple steps",
                                     color = CyanNeon,
                                     fontSize = 11.sp
                                 )
                             }
                             Surface(
-                                color = CyanNeon,
+                                color = IndigoCore,
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text(
                                     text = "Update",
-                                    color = Color(0xFF041019),
+                                    color = OnAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -3779,7 +3849,7 @@ private fun InboxScreen(
                                     .bouncyClick { onOpenCalls() }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(text = "\uD83D\uDCDE", fontSize = 17.sp)
+                                    PhoneIcon(tint = TextPrimary, size = 18.dp)
                                 }
                             }
                             Surface(
@@ -4135,12 +4205,12 @@ private fun InboxScreen(
                             ) {
                                 if (hasUnread) {
                                     Surface(
-                                        color = CyanNeon,
+                                        color = IndigoCore,
                                         shape = CircleShape
                                     ) {
                                         Text(
                                             text = if (unreadMsgsCount > 99) "99+" else unreadMsgsCount.toString(),
-                                            color = Color(0xFF041019),
+                                            color = OnAccent,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 11.sp,
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -4150,13 +4220,13 @@ private fun InboxScreen(
                                     }
                                 }
                                 Surface(
-                                    color = IndigoCore.copy(alpha = 0.22f),
+                                    color = IndigoCore.copy(alpha = 0.20f),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.border(1.dp, IndigoCore.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    modifier = Modifier.border(1.dp, IndigoCore.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                                 ) {
                                     Text(
                                         text = "Open",
-                                        color = Color(0xFFA5B4FC),
+                                        color = CyanNeon,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 12.sp,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -4172,7 +4242,7 @@ private fun InboxScreen(
         }
 
         Surface(
-            color = Color(0xEB11182B),
+            color = BgGlass,
             shape = RoundedCornerShape(99.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -4195,10 +4265,10 @@ private fun InboxScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        PlusIcon(tint = Color.White)
+                        PlusIcon(tint = OnAccent)
                         Text(
                             text = "Add Friend",
-                            color = Color.White,
+                            color = OnAccent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -4283,8 +4353,8 @@ private fun ChatScreen(
     fun setReplyFor(m: ChatMessage) {
         if (m.deletedForAll) return
         val pv = when {
-            m.audioData.isNotBlank() -> "\uD83C\uDFA4 Voice (${formatVoiceDuration(m.audioDurationMs)})"
-            m.imageData.isNotBlank() && m.content.isBlank() -> "\uD83D\uDCF7 Photo"
+            m.audioData.isNotBlank() -> "Voice (${formatVoiceDuration(m.audioDurationMs)})"
+            m.imageData.isNotBlank() && m.content.isBlank() -> "Photo"
             else -> m.content.take(90)
         }
         replyTarget = ReplyPreview(id = m.id, sender = m.senderName, preview = pv)
@@ -4640,11 +4710,13 @@ private fun ChatScreen(
                                 setReplyFor(msgToDelete)
                                 selectedMessageForDelete = null
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = OnAccent),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Reply", fontWeight = FontWeight.Bold, color = Color.White)
+                            ReplyArrowIcon(tint = OnAccent, size = 15.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Reply", fontWeight = FontWeight.Bold, color = OnAccent)
                         }
                         if (msgToDelete.content.isNotBlank()) {
                             OutlinedButton(
@@ -4657,6 +4729,8 @@ private fun ChatScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                CopyIcon(tint = TextPrimary, size = 15.dp)
+                                Spacer(Modifier.width(8.dp))
                                 Text("Copy text", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                             }
                         }
@@ -4667,10 +4741,12 @@ private fun ChatScreen(
                                 onDeleteMessage(msgToDelete, "all")
                                 selectedMessageForDelete = null
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = DangerSoft, contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = DangerRed, contentColor = Color.White),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            TrashIcon(tint = Color.White, size = 15.dp)
+                            Spacer(Modifier.width(8.dp))
                             Text("Delete for everyone", fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
@@ -4782,24 +4858,24 @@ private fun ChatScreen(
                                 color = BgElevated,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(38.dp)
                                     .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
                                     .bouncyClick { onStartCall(false) }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(text = "\uD83D\uDCDE", fontSize = 15.sp)
+                                    PhoneIcon(tint = TextPrimary, size = 17.dp)
                                 }
                             }
                             Surface(
                                 color = IndigoCore.copy(alpha = 0.25f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(38.dp)
                                     .border(1.dp, IndigoCore.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                                     .bouncyClick { onStartCall(true) }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(text = "\uD83C\uDFA5", fontSize = 15.sp)
+                                    VideoCameraIcon(tint = CyanNeon, size = 17.dp)
                                 }
                             }
                         }
@@ -4845,14 +4921,14 @@ private fun ChatScreen(
                             onClick = { if (!unseenBusy) onUnseenAction("save") },
                             enabled = !unseenBusy,
                             shape = RoundedCornerShape(11.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = OnAccent),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             if (unseenBusy) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                CircularProgressIndicator(color = OnAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             } else {
-                                Text("Accept Friend", fontSize = 12.sp, color = Color.White, maxLines = 1, softWrap = false)
+                                Text("Accept Friend", fontSize = 12.sp, color = OnAccent, maxLines = 1, softWrap = false)
                             }
                         }
                         OutlinedButton(
@@ -4986,11 +5062,13 @@ private fun ChatScreen(
                                     .border(1.dp, CyanNeon.copy(alpha = 0.55f), CircleShape)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text("\u21A9", color = CyanNeon, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    ReplyArrowIcon(tint = CyanNeon, size = 14.dp)
                                 }
                             }
                         }
 
+                        val palette = SynloTheme.colors
+                        val bubbleFg = if (isSent) palette.onBubbleSent else palette.onBubbleReceived
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -5020,15 +5098,14 @@ private fun ChatScreen(
                                         .widthIn(max = 285.dp)
                                         .clip(bubbleShape)
                                         .background(
-                                            if (m.deletedForAll) SolidColor(BgCard)
-                                            else if (isSent) Brush.linearGradient(listOf(IndigoCore, Color(0xFF6366F1)))
-                                            else SolidColor(BgElevated)
+                                            if (m.deletedForAll) SolidColor(palette.bgCard)
+                                            else if (isSent) palette.bubbleSentBrush
+                                            else SolidColor(palette.bubbleReceived)
                                         )
                                         .border(
                                             1.dp,
-                                            if (m.deletedForAll) SolidColor(BorderGlass)
-                                            else if (isSent) SolidColor(Color.White.copy(alpha = 0.2f))
-                                            else LightCatcherBorder,
+                                            if (m.deletedForAll) SolidColor(palette.borderGlass)
+                                            else palette.lightCatcherBorder,
                                             bubbleShape
                                         )
                                         .combinedClickable(
@@ -5066,7 +5143,7 @@ private fun ChatScreen(
                                         } else {
                                             if (m.replyToId.isNotBlank()) {
                                                 Surface(
-                                                    color = Color.Black.copy(alpha = 0.24f),
+                                                    color = if (isSent) Color.Black.copy(alpha = 0.22f) else palette.bgElevated.copy(alpha = 0.72f),
                                                     shape = RoundedCornerShape(10.dp),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -5090,12 +5167,12 @@ private fun ChatScreen(
                                                                 .width(3.dp)
                                                                 .height(28.dp)
                                                                 .clip(RoundedCornerShape(99.dp))
-                                                                .background(if (isSent) Color.White else CyanNeon)
+                                                                .background(if (isSent) bubbleFg else CyanNeon)
                                                         )
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(
                                                                 text = m.replyToSender.ifBlank { "Reply" },
-                                                                color = if (isSent) Color.White else CyanNeon,
+                                                                color = if (isSent) bubbleFg else CyanNeon,
                                                                 fontSize = 11.sp,
                                                                 fontWeight = FontWeight.Bold,
                                                                 maxLines = 1,
@@ -5103,7 +5180,7 @@ private fun ChatScreen(
                                                             )
                                                             Text(
                                                                 text = m.replyToPreview.ifBlank { "Message" },
-                                                                color = Color.White.copy(alpha = 0.78f),
+                                                                color = bubbleFg.copy(alpha = 0.78f),
                                                                 fontSize = 11.sp,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
@@ -5131,24 +5208,23 @@ private fun ChatScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(9.dp)
                                                 ) {
                                                     Surface(
-                                                        color = if (isSent) Color.White.copy(alpha = 0.22f) else CyanNeon.copy(alpha = 0.22f),
+                                                        color = if (isSent) bubbleFg.copy(alpha = 0.20f) else CyanNeon.copy(alpha = 0.18f),
                                                         shape = CircleShape,
                                                         modifier = Modifier
                                                             .size(36.dp)
                                                             .border(
                                                                 1.dp,
-                                                                if (isSent) Color.White.copy(alpha = 0.45f) else CyanNeon.copy(alpha = 0.5f),
+                                                                if (isSent) bubbleFg.copy(alpha = 0.45f) else CyanNeon.copy(alpha = 0.5f),
                                                                 CircleShape
                                                             )
                                                             .bouncyClick { toggleVoicePlayback(m) }
                                                     ) {
                                                         Box(contentAlignment = Alignment.Center) {
-                                                            Text(
-                                                                text = if (activeThisPlaying) "\u23F8" else "\u25B6",
-                                                                color = Color.White,
-                                                                fontSize = 14.sp,
-                                                                fontWeight = FontWeight.Bold
-                                                            )
+                                                            if (activeThisPlaying) {
+                                                                PauseIcon(tint = bubbleFg, size = 14.dp)
+                                                            } else {
+                                                                PlayIcon(tint = bubbleFg, size = 14.dp)
+                                                            }
                                                         }
                                                     }
                                                     Column(
@@ -5186,7 +5262,7 @@ private fun ChatScreen(
                                                                         .clip(RoundedCornerShape(99.dp))
                                                                         .background(
                                                                             if (filled) CyanNeon
-                                                                            else Color.White.copy(alpha = if (isSent) 0.48f else 0.34f)
+                                                                            else bubbleFg.copy(alpha = if (isSent) 0.48f else 0.34f)
                                                                         )
                                                                 )
                                                             }
@@ -5198,11 +5274,11 @@ private fun ChatScreen(
                                                         ) {
                                                             Text(
                                                                 text = if (thisPlaying && playProgressMs > 0L) formatVoiceDuration(playProgressMs) else formatVoiceDuration(totalMs),
-                                                                color = Color.White.copy(alpha = 0.78f),
+                                                                color = bubbleFg.copy(alpha = 0.78f),
                                                                 fontSize = 10.sp
                                                             )
                                                             Surface(
-                                                                color = Color.Black.copy(alpha = 0.28f),
+                                                                color = if (isSent) Color.Black.copy(alpha = 0.25f) else palette.bgElevated,
                                                                 shape = RoundedCornerShape(99.dp),
                                                                 modifier = Modifier.clickable { cyclePlaybackSpeed() }
                                                             ) {
@@ -5250,7 +5326,8 @@ private fun ChatScreen(
                                             if (m.content.isNotBlank()) {
                                                 RichMessageText(
                                                     rawText = m.content,
-                                                    textColor = Color.White,
+                                                    textColor = bubbleFg,
+                                                    linkColor = if (isSent) Color.White else CyanNeon,
                                                     fontSize = 14.sp,
                                                     lineHeight = 19.sp,
                                                     onDoubleTap = {
@@ -5285,14 +5362,14 @@ private fun ChatScreen(
                                                                     SpanStyle(
                                                                         fontSize = 8.sp,
                                                                         fontWeight = FontWeight.Medium,
-                                                                        color = Color.White.copy(alpha = 0.58f)
+                                                                        color = bubbleFg.copy(alpha = 0.58f)
                                                                     )
                                                                 ) {
                                                                     append(meridiemText)
                                                                 }
                                                             }
                                                         },
-                                                        color = Color.White.copy(alpha = 0.68f),
+                                                        color = bubbleFg.copy(alpha = 0.68f),
                                                         fontSize = 10.sp
                                                     )
                                                 }
@@ -5442,7 +5519,7 @@ private fun ChatScreen(
                                     .clickable { replyTarget = null }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text("\u2715", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    CloseIcon(tint = TextSecondary, size = 11.dp)
                                 }
                             }
                         }
@@ -5516,7 +5593,7 @@ private fun ChatScreen(
                                 .bouncyClick { stopVoiceRecording(send = false) }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text("\uD83D\uDDD1", fontSize = 15.sp)
+                                TrashIcon(tint = DangerSoft, size = 16.dp)
                             }
                         }
                         Box(
@@ -5557,11 +5634,11 @@ private fun ChatScreen(
                                 .size(42.dp)
                                 .clip(CircleShape)
                                 .background(BrandGradient)
-                                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                .border(1.dp, LightCatcherBorder, CircleShape)
                                 .bouncyClick { stopVoiceRecording(send = true) },
                             contentAlignment = Alignment.Center
                         ) {
-                            SendArrowIcon(tint = Color.White)
+                            SendArrowIcon(tint = OnAccent)
                         }
                     }
                 } else {
@@ -5614,7 +5691,7 @@ private fun ChatScreen(
                                     .size(42.dp)
                                     .clip(CircleShape)
                                     .background(BrandGradient)
-                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                    .border(1.dp, LightCatcherBorder, CircleShape)
                                     .bouncyClick {
                                         if (wasTypingSent) {
                                             wasTypingSent = false
@@ -5644,7 +5721,7 @@ private fun ChatScreen(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                SendArrowIcon(tint = Color.White)
+                                SendArrowIcon(tint = OnAccent)
                             }
                         } else {
                             Box(
@@ -5663,7 +5740,7 @@ private fun ChatScreen(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("\uD83C\uDFA4", fontSize = 17.sp)
+                                MicIcon(tint = CyanNeon, size = 18.dp)
                             }
                         }
                     }
@@ -5680,7 +5757,7 @@ private fun ChatScreen(
                 .padding(end = 20.dp, bottom = 78.dp)
         ) {
             Surface(
-                color = Color(0xF0151F36),
+                color = BgCard,
                 shape = RoundedCornerShape(99.dp),
                 modifier = Modifier
                     .border(1.dp, BorderGlow, RoundedCornerShape(99.dp))
@@ -5692,13 +5769,19 @@ private fun ChatScreen(
                         }
                     }
             ) {
-                Text(
-                    text = "↓ Latest",
-                    color = CyanNeon,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    ChevronDownIcon(tint = CyanNeon, size = 14.dp)
+                    Text(
+                        text = "Latest",
+                        color = CyanNeon,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -5801,17 +5884,23 @@ private fun CallsHubScreen(
                     )
                 }
                 Surface(
-                    color = Color(0xFF10B981).copy(alpha = 0.16f),
+                    color = EmeraldLive.copy(alpha = 0.16f),
                     shape = CircleShape,
-                    modifier = Modifier.border(1.dp, Color(0xFF10B981).copy(alpha = 0.45f), CircleShape)
+                    modifier = Modifier.border(1.dp, EmeraldLive.copy(alpha = 0.45f), CircleShape)
                 ) {
-                    Text(
-                        text = "HD P2P",
-                        color = Color(0xFF34D399),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        LockShieldIcon(tint = EmeraldLive, size = 12.dp)
+                        Text(
+                            text = "HD P2P",
+                            color = EmeraldLive,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -5891,15 +5980,15 @@ private fun CallsHubScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Surface(
-                                    color = Color(0xFF10B981).copy(alpha = 0.18f),
+                                    color = EmeraldLive.copy(alpha = 0.16f),
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .size(38.dp)
-                                        .border(1.dp, Color(0xFF10B981).copy(alpha = 0.45f), CircleShape)
+                                        .border(1.dp, EmeraldLive.copy(alpha = 0.45f), CircleShape)
                                         .bouncyClick { onStartCall(f.friendId, f.displayName, false) }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text(text = "\uD83D\uDCDE", fontSize = 15.sp)
+                                        PhoneIcon(tint = EmeraldLive, size = 17.dp)
                                     }
                                 }
                                 Surface(
@@ -5911,7 +6000,7 @@ private fun CallsHubScreen(
                                         .bouncyClick { onStartCall(f.friendId, f.displayName, true) }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text(text = "\uD83C\uDFA5", fontSize = 15.sp)
+                                        VideoCameraIcon(tint = CyanNeon, size = 17.dp)
                                     }
                                 }
                             }
@@ -5978,10 +6067,11 @@ private fun CallsHubScreen(
                                     fontSize = 11.sp
                                 )
                             }
-                            Text(
-                                text = if (log.isVideo) "\uD83C\uDFA5" else "\uD83D\uDCDE",
-                                fontSize = 16.sp
-                            )
+                            if (log.isVideo) {
+                                VideoCameraIcon(tint = CyanNeon, size = 17.dp)
+                            } else {
+                                PhoneIcon(tint = if (isMissed) DangerSoft else EmeraldLive, size = 17.dp)
+                            }
                         }
                     }
                 }
@@ -6052,7 +6142,11 @@ private fun SynloCallOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(text = if (callManager.isVideoCall) "\uD83C\uDFA5" else "\uD83D\uDCDE", fontSize = 14.sp)
+                        if (callManager.isVideoCall) {
+                            VideoCameraIcon(tint = Color(0xFFA7F3D0), size = 16.dp)
+                        } else {
+                            PhoneIcon(tint = Color(0xFFA7F3D0), size = 16.dp)
+                        }
                         Text(
                             text = "${callManager.peerName} • $timerText",
                             color = Color.White,
@@ -6165,14 +6259,15 @@ private fun SynloCallOverlay(
                 ) {
                     if (callManager.phase == CallPhase.CONNECTED) {
                         Surface(
-                            color = Color.White.copy(alpha = 0.10f),
+                            color = Color.White.copy(alpha = 0.12f),
                             shape = CircleShape,
                             modifier = Modifier
                                 .size(38.dp)
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                                 .bouncyClick { callManager.setMinimizedState(true) }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text(text = "\u25BC", color = Color.White, fontSize = 12.sp)
+                                ChevronDownIcon(tint = Color.White, size = 16.dp)
                             }
                         }
                     } else {
@@ -6181,9 +6276,9 @@ private fun SynloCallOverlay(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(text = "\uD83D\uDD12", fontSize = 11.sp)
+                        LockShieldIcon(tint = Color(0xFF34D399), size = 13.dp)
                         Text(
                             text = "End-to-end encrypted",
                             color = Color(0xFF94A3B8),
@@ -6262,7 +6357,7 @@ private fun SynloCallOverlay(
                                     .bouncyClick { callManager.rejectOrEndCall() }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(text = "\u2715", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                                    CloseIcon(tint = Color.White, size = 22.dp)
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -6278,10 +6373,11 @@ private fun SynloCallOverlay(
                                     .bouncyClick { onAcceptWithPermissions() }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = if (callManager.isVideoCall) "\uD83C\uDFA5" else "\uD83D\uDCDE",
-                                        fontSize = 26.sp
-                                    )
+                                    if (callManager.isVideoCall) {
+                                        VideoCameraIcon(tint = Color.White, size = 26.dp)
+                                    } else {
+                                        PhoneIcon(tint = Color.White, size = 26.dp)
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -6313,7 +6409,10 @@ private fun SynloCallOverlay(
                                         .bouncyClick { callManager.toggleSpeaker() }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text(text = "\uD83D\uDD0A", fontSize = 20.sp)
+                                        SpeakerIcon(
+                                            tint = if (callManager.isSpeakerOn) Color(0xFF0F172A) else Color.White,
+                                            size = 20.dp
+                                        )
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
@@ -6334,7 +6433,7 @@ private fun SynloCallOverlay(
                                             .bouncyClick { callManager.switchCamera() }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            Text(text = "\uD83D\uDD04", fontSize = 20.sp)
+                                            CameraFlipIcon(tint = Color.White, size = 20.dp)
                                         }
                                     }
                                     Spacer(Modifier.height(6.dp))
@@ -6351,7 +6450,11 @@ private fun SynloCallOverlay(
                                         .bouncyClick { callManager.toggleMute() }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text(text = if (callManager.isMuted) "\uD83D\uDD07" else "\uD83C\uDF99\uFE0F", fontSize = 20.sp)
+                                        if (callManager.isMuted) {
+                                            MicOffIcon(tint = Color(0xFF0F172A), size = 20.dp)
+                                        } else {
+                                            MicIcon(tint = Color.White, size = 20.dp)
+                                        }
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
@@ -6371,7 +6474,7 @@ private fun SynloCallOverlay(
                                         .bouncyClick { callManager.rejectOrEndCall() }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text(text = "\u2715", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                                        CloseIcon(tint = Color.White, size = 20.dp)
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))

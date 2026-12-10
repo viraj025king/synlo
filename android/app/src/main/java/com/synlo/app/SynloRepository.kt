@@ -385,7 +385,7 @@ class SynloRepository private constructor(private val appContext: Context) {
     private fun previewForEntity(msg: MessageEntity?, fallbackUsername: String): String = when {
         msg == null -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
         msg.deletedForAll -> "This message was deleted"
-        msg.audioData.isNotBlank() -> if (msg.content.isNotBlank()) "\uD83C\uDFA4 ${msg.content}" else "\uD83C\uDFA4 Voice message"
+        msg.audioData.isNotBlank() -> if (msg.content.isNotBlank()) "Voice: ${msg.content}" else "Voice message"
         msg.content.isNotBlank() -> msg.content
         msg.imageData.isNotBlank() -> "Photo"
         else -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
