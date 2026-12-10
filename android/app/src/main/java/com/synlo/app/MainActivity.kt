@@ -69,6 +69,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -98,6 +99,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -1139,6 +1141,7 @@ private fun SynloMobileApp(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
         ) {
             AnimatedContent(
                 targetState = screenStage,
@@ -3189,6 +3192,14 @@ private fun ChatScreen(
         }
     }
 
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0 && messages.isNotEmpty() && !hasUserScrolledUp) {
+            androidx.compose.runtime.withFrameNanos { }
+            listState.scrollToItem(messages.lastIndex, scrollOffset = Int.MAX_VALUE)
+        }
+    }
+
     LaunchedEffect(target.code, messages.size, lastMsgId) {
         if (messages.isNotEmpty()) {
             androidx.compose.runtime.withFrameNanos { }
@@ -4010,10 +4021,7 @@ private fun CallsHubScreen(
     val timeFmt = remember { java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.US) }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+        modifier = Modifier.fillMaxSize()
     ) {
         Surface(
             color = BgGlass,
@@ -4103,7 +4111,7 @@ private fun CallsHubScreen(
                     }
                 }
             } else {
-                items(friends, key = { "dial_${it.friendId}" }) { f ->
+                itemsIndexed(friends, key = { idx, it -> "dial_${idx}_${it.friendId}" }) { _, f ->
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(18.dp),
@@ -4188,7 +4196,7 @@ private fun CallsHubScreen(
                         modifier = Modifier.padding(top = 8.dp)
                     )
                 }
-                items(callHistory, key = { it.id }) { log ->
+                itemsIndexed(callHistory, key = { idx, log -> "log_${idx}_${log.id}" }) { _, log ->
                     val isMissed = log.direction == "missed"
                     val dirLabel = when (log.direction) {
                         "incoming" -> "Incoming"

@@ -159,43 +159,7 @@ class SynloCallManager(private val appContext: Context) {
         loadCallHistory()
     }
 
-    private fun loadCallHistory() {
-        runCatching {
-            val sp = appContext.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
-            val arr = JSONArray(sp.getString("call_history_json", "[]") ?: "[]")
-            callHistory.clear()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                callHistory.add(
-                    CallLogEntry(
-                        id = o.optString("id", "${System.currentTimeMillis()}_$i"),
-                        peerId = o.optString("peerId", ""),
-                        peerName = o.optString("peerName", "Friend"),
-                        isVideo = o.optBoolean("isVideo", false),
-                        direction = o.optString("direction", "outgoing"),
-                        timestampMs = o.optLong("timestampMs", System.currentTimeMillis()),
-                        durationSec = o.optLong("durationSec", 0L)
-                    )
-                )
-            }
-        }
-    }
-
-    private fun recordCallLog(direction: String, durationSec: Long) {
-        if (peerUserId.isBlank()) return
-        val entry = CallLogEntry(
-            id = "call_${System.currentTimeMillis()}",
-            peerId = peerUserId,
-            peerName = peerName.ifBlank { "Friend" },
-            isVideo = isVideoCall,
-            direction = direction,
-            timestampMs = System.currentTimeMillis(),
-            durationSec = durationSec
-        )
-        callHistory.add(0, entry)
-        while (callHistory.size > 50) {
-            callHistory.removeAt(callHistory.lastIndex)
-        }
+    private fun persistCallHistory() {
         runCatching {
             val arr = JSONArray()
             callHistory.forEach { item ->
@@ -215,6 +179,75 @@ class SynloCallManager(private val appContext: Context) {
                 .putString("call_history_json", arr.toString())
                 .apply()
         }
+    }
+
+    private fun loadCallHistory() {
+        runCatching {
+            val sp = appContext.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            val arr = JSONArray(sp.getString("call_history_json", "[]") ?: "[]")
+            callHistory.clear()
+            val seenIds = HashSet<String>()
+            var cleaned = false
+            for (i in 0 until arr.length()) {
+                runCatching {
+                    val o = arr.getJSONObject(i)
+                    val rawId = o.optString("id", "").trim()
+                    val peerId = o.optString("peerId", "")
+                    val direction = o.optString("direction", "outgoing")
+                    val ts = o.optLong("timestampMs", System.currentTimeMillis())
+                    val dur = o.optLong("durationSec", 0L)
+                    // Skip exact duplicate double-logged entries created by earlier builds
+                    val isExactDup = callHistory.any {
+                        it.peerId == peerId &&
+                            it.direction == direction &&
+                            it.durationSec == dur &&
+                            kotlin.math.abs(it.timestampMs - ts) < 1500L
+                    }
+                    if (isExactDup) {
+                        cleaned = true
+                        return@runCatching
+                    }
+                    var uniqueId = rawId.ifBlank { "call_${ts}_$i" }
+                    if (!seenIds.add(uniqueId)) {
+                        uniqueId = "${uniqueId}_$i"
+                        seenIds.add(uniqueId)
+                        cleaned = true
+                    }
+                    callHistory.add(
+                        CallLogEntry(
+                            id = uniqueId,
+                            peerId = peerId,
+                            peerName = o.optString("peerName", "Friend"),
+                            isVideo = o.optBoolean("isVideo", false),
+                            direction = direction,
+                            timestampMs = ts,
+                            durationSec = dur
+                        )
+                    )
+                }
+            }
+            if (cleaned) {
+                persistCallHistory()
+            }
+        }
+    }
+
+    private fun recordCallLog(direction: String, durationSec: Long) {
+        if (peerUserId.isBlank()) return
+        val entry = CallLogEntry(
+            id = "call_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}",
+            peerId = peerUserId,
+            peerName = peerName.ifBlank { "Friend" },
+            isVideo = isVideoCall,
+            direction = direction,
+            timestampMs = System.currentTimeMillis(),
+            durationSec = durationSec
+        )
+        callHistory.add(0, entry)
+        while (callHistory.size > 50) {
+            callHistory.removeAt(callHistory.lastIndex)
+        }
+        persistCallHistory()
     }
 
     private fun ensureFactory() {
