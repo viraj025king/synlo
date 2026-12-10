@@ -130,12 +130,17 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import android.app.NotificationManager
 import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.WindowManager
 
 private data class NotificationNavTarget(
     val openRoomCode: String = "",
     val openRoomTitle: String = "",
     val openIncomingCall: Boolean = false,
+    val acceptIncomingCall: Boolean = false,
     val seq: Long = 0L
 )
 
@@ -147,21 +152,28 @@ class MainActivity : ComponentActivity() {
         val roomCode = intent.getStringExtra("open_room_code").orEmpty().trim()
         val roomTitle = intent.getStringExtra("open_room_title").orEmpty().trim()
         val incomingCall = intent.getBooleanExtra("open_incoming_call", false)
-        if (roomCode.isNotBlank() || incomingCall) {
+        val acceptCall = intent.getBooleanExtra("accept_incoming_call", false)
+        if (roomCode.isNotBlank() || incomingCall || acceptCall) {
             navTrigger = NotificationNavTarget(
                 openRoomCode = roomCode,
                 openRoomTitle = roomTitle,
-                openIncomingCall = incomingCall,
+                openIncomingCall = incomingCall || acceptCall,
+                acceptIncomingCall = acceptCall,
                 seq = System.nanoTime()
             )
             intent.removeExtra("open_room_code")
             intent.removeExtra("open_room_title")
             intent.removeExtra("open_incoming_call")
+            intent.removeExtra("accept_incoming_call")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         parseNotificationIntent(intent)
         setContent {
             SynloMobileApp(
@@ -718,6 +730,15 @@ private fun SynloMobileApp(
         ed.apply()
     }
     val callManager = remember { SynloCallHolder.get(context.applicationContext) }
+    val activityWindow = (context as? android.app.Activity)?.window
+    DisposableEffect(callManager.phase) {
+        if (callManager.phase != CallPhase.IDLE) {
+            activityWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose { }
+    }
     val repository = remember { SynloRepository.get(context.applicationContext) }
     val roomConversations by repository.observeDirectConversations().collectAsState(initial = emptyList())
     var pendingCallRequest by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
@@ -851,9 +872,14 @@ private fun SynloMobileApp(
     fun applyPreloadedDashboard(dash: PreloadedDashboard) {
         val cachedUid = prefs.getString("cached_uid_${dash.user.id}", "").orEmpty()
         val resolvedUid = dash.user.uid.ifBlank { cachedUid }
+        val ed = prefs.edit()
         if (resolvedUid.isNotBlank()) {
-            prefs.edit().putString("cached_uid_${dash.user.id}", resolvedUid).apply()
+            ed.putString("cached_uid_${dash.user.id}", resolvedUid)
         }
+        if (dash.user.id.isNotBlank() && token.isNotBlank()) {
+            ed.putString("notif_user_id", dash.user.id).putString("notif_token", token)
+        }
+        ed.apply()
         user = if (dash.user.uid.isBlank() && resolvedUid.isNotBlank()) {
             dash.user.copy(uid = resolvedUid)
         } else {
@@ -1091,6 +1117,9 @@ private fun SynloMobileApp(
         val nav = notificationNav ?: return@LaunchedEffect
         if (nav.openIncomingCall) {
             callManager.setMinimizedState(false)
+            if (nav.acceptIncomingCall && callManager.phase == CallPhase.INCOMING_RINGING) {
+                requestCallStart("__ACCEPT__", "", callManager.isVideoCall)
+            }
             onConsumeNotificationNav()
             return@LaunchedEffect
         }
@@ -2738,6 +2767,100 @@ private fun InboxScreen(
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(if (savingProfile) "Saving..." else "Save Profile")
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                    ) {
+                        val nm = remember { context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
+                        val pm = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+                        val fullScreenGranted = if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true
+                        val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Anytime Calls & Alerts",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Allow lock-screen ringing and unrestricted background wake so calls arrive even when Synlo is closed.",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (Build.VERSION.SDK_INT >= 34) {
+                                    Surface(
+                                        color = if (fullScreenGranted) EmeraldLive.copy(alpha = 0.16f) else CyanNeon.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(
+                                                1.dp,
+                                                if (fullScreenGranted) EmeraldLive.copy(alpha = 0.45f) else CyanNeon.copy(alpha = 0.45f),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .bouncyClick {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(
+                                                            Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                                            Uri.parse("package:${context.packageName}")
+                                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }
+                                            }
+                                    ) {
+                                        Text(
+                                            text = if (fullScreenGranted) "Lockscreen: ON" else "Allow Lockscreen",
+                                            color = if (fullScreenGranted) EmeraldLive else CyanNeon,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = if (batteryUnrestricted) EmeraldLive.copy(alpha = 0.16f) else CyanNeon.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .border(
+                                            1.dp,
+                                            if (batteryUnrestricted) EmeraldLive.copy(alpha = 0.45f) else CyanNeon.copy(alpha = 0.45f),
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .bouncyClick {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = if (batteryUnrestricted) "Battery: Unrestricted" else "Unrestrict Battery",
+                                        color = if (batteryUnrestricted) EmeraldLive else CyanNeon,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                    )
+                                }
                             }
                         }
                     }

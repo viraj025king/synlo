@@ -3,6 +3,7 @@ import json
 import os
 import random
 import secrets
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -157,11 +158,18 @@ class ConnectionManager:
     def __init__(self):
         self.rooms: Dict[str, List[dict]] = {}
         self.user_sockets: Dict[str, List[WebSocket]] = {}
+        self.pending_calls: Dict[str, dict] = {}
 
     async def connect_user(self, user_id: str, ws: WebSocket):
         await ws.accept()
         self.user_sockets.setdefault(user_id, [])
         self.user_sockets[user_id].append(ws)
+        pending = self.pending_calls.pop(user_id, None)
+        if pending and pending.get("expires_at", 0.0) > time.time():
+            try:
+                await ws.send_text(json.dumps(pending["payload"]))
+            except Exception:
+                pass
 
     def disconnect_user(self, user_id: str, ws: WebSocket):
         if user_id in self.user_sockets:
@@ -460,6 +468,10 @@ async def ws_user_channel(websocket: WebSocket, user_id: str):
                     data["from_username"] = user["username"]
                     await manager.send_to_user(target_user_id, data)
                     if msg_type == "call_invite" and not manager.user_sockets.get(target_user_id):
+                        manager.pending_calls[target_user_id] = {
+                            "payload": dict(data),
+                            "expires_at": time.time() + 45.0,
+                        }
                         await send_fcm_high_priority(
                             target_user_id,
                             {
@@ -471,14 +483,18 @@ async def ws_user_channel(websocket: WebSocket, user_id: str):
                                 "timestamp": str(data.get("timestamp") or ""),
                             },
                         )
-                    elif msg_type in ("call_hangup", "call_reject") and not manager.user_sockets.get(target_user_id):
-                        await send_fcm_high_priority(
-                            target_user_id,
-                            {
-                                "type": "call_cancel",
-                                "senderId": user["id"],
-                            },
-                        )
+                    elif msg_type in ("call_hangup", "call_reject"):
+                        pending = manager.pending_calls.get(target_user_id)
+                        if pending and pending.get("payload", {}).get("from_user_id") == user["id"]:
+                            manager.pending_calls.pop(target_user_id, None)
+                        if not manager.user_sockets.get(target_user_id):
+                            await send_fcm_high_priority(
+                                target_user_id,
+                                {
+                                    "type": "call_cancel",
+                                    "senderId": user["id"],
+                                },
+                            )
     except WebSocketDisconnect:
         manager.disconnect_user(user_id, websocket)
     except Exception:

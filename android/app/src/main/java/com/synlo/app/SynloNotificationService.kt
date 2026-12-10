@@ -33,11 +33,14 @@ class SynloNotificationService : Service() {
     @Volatile
     private var activeWs: WebSocket? = null
     @Volatile
+    private var isSocketOpen: Boolean = false
+    @Volatile
     private var activeUserId: String = ""
     @Volatile
     private var activeToken: String = ""
     private val seenPushKeys = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private val recentNoIdPushTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val pendingOutgoingSignals = java.util.concurrent.ConcurrentLinkedDeque<Pair<Long, String>>()
 
     private val wsClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
@@ -112,6 +115,7 @@ class SynloNotificationService : Service() {
     fun disconnectIdleBackground() {
         activeUserId = ""
         activeToken = ""
+        isSocketOpen = false
         connectJob?.cancel()
         connectJob = null
         activeWs?.close(1000, "background_idle")
@@ -126,6 +130,7 @@ class SynloNotificationService : Service() {
         }
         activeUserId = userId
         activeToken = token
+        isSocketOpen = false
         connectJob?.cancel()
         activeWs?.close(1000, "reconnect")
         activeWs = null
@@ -140,15 +145,37 @@ class SynloNotificationService : Service() {
 
                     var closedSignal = false
                     val ws = wsClient.newWebSocket(req, object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            isSocketOpen = true
+                            val now = System.currentTimeMillis()
+                            while (true) {
+                                val next = pendingOutgoingSignals.pollFirst() ?: break
+                                if ((now - next.first) <= 30_000L) {
+                                    webSocket.send(next.second)
+                                }
+                            }
+                            val callMgr = SynloCallHolder.get(applicationContext)
+                            if (callMgr.phase == CallPhase.INCOMING_RINGING && callMgr.peerUserId.isNotBlank()) {
+                                webSocket.send(
+                                    JSONObject()
+                                        .put("type", "call_ringing")
+                                        .put("target_user_id", callMgr.peerUserId)
+                                        .toString()
+                                )
+                            }
+                        }
+
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             handleIncomingEvent(text)
                         }
 
                         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                            isSocketOpen = false
                             closedSignal = true
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            isSocketOpen = false
                             closedSignal = true
                         }
                     })
@@ -160,6 +187,7 @@ class SynloNotificationService : Service() {
                     }
                 } catch (_: Exception) {
                 } finally {
+                    isSocketOpen = false
                     currentWs?.close(1000, "loop_exit")
                     if (activeWs === currentWs) {
                         activeWs = null
@@ -283,6 +311,17 @@ class SynloNotificationService : Service() {
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val answerIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("open_incoming_call", true)
+            putExtra("accept_incoming_call", true)
+        }
+        val answerPending = PendingIntent.getActivity(
+            this,
+            9093,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val declineIntent = Intent(this, SynloNotificationService::class.java).apply {
             action = "ACTION_DECLINE_CALL"
         }
@@ -304,7 +343,7 @@ class SynloNotificationService : Service() {
             .setFullScreenIntent(pendingIntent, true)
             .setContentIntent(pendingIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePending)
-            .addAction(android.R.drawable.ic_menu_call, "Open", pendingIntent)
+            .addAction(android.R.drawable.ic_menu_call, "Answer", answerPending)
             .build()
     }
 
@@ -345,7 +384,21 @@ class SynloNotificationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     fun sendRawJson(jsonText: String): Boolean {
-        return activeWs?.send(jsonText) ?: false
+        if (isSocketOpen && activeWs?.send(jsonText) == true) {
+            return true
+        }
+        while (pendingOutgoingSignals.size >= 32) {
+            pendingOutgoingSignals.pollFirst()
+        }
+        pendingOutgoingSignals.addLast(System.currentTimeMillis() to jsonText)
+        val prefs = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+        val uid = prefs.getString("notif_user_id", "").orEmpty()
+        val tok = prefs.getString("token", "").orEmpty().ifBlank { prefs.getString("notif_token", "").orEmpty() }
+        if (uid.isNotBlank() && tok.isNotBlank()) {
+            startSocketLoop(uid, tok)
+            return true
+        }
+        return false
     }
 
     companion object {

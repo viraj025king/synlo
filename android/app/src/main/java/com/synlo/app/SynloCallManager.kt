@@ -193,6 +193,9 @@ class SynloCallManager(private val appContext: Context) {
             if (phase == CallPhase.ENDED) {
                 phase = CallPhase.IDLE
             }
+            if (!SynloApplication.isAppInForeground) {
+                SynloNotificationService.disconnectForBackground(appContext)
+            }
         }
         endedResetRunnable = r
         mainHandler.postDelayed(r, 750L)
