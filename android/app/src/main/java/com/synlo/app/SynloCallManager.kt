@@ -2,10 +2,13 @@ package com.synlo.app
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -105,6 +108,52 @@ class SynloCallManager(private val appContext: Context) {
     private var currentDirection = "outgoing"
     private var ringtone: Ringtone? = null
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var ringTimeoutRunnable: Runnable? = null
+    private var iceDisconnectRunnable: Runnable? = null
+    private var isCleaningUp = false
+
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
+    private fun scheduleRingTimeout(timeoutMs: Long = 45_000L) {
+        cancelRingTimeout()
+        val r = Runnable {
+            if (phase == CallPhase.OUTGOING_CALLING || phase == CallPhase.OUTGOING_RINGING) {
+                rejectOrEndCall()
+            } else if (phase == CallPhase.INCOMING_RINGING) {
+                cleanup(saveLog = true)
+            }
+        }
+        ringTimeoutRunnable = r
+        mainHandler.postDelayed(r, timeoutMs)
+    }
+
+    private fun cancelRingTimeout() {
+        ringTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        ringTimeoutRunnable = null
+    }
+
+    private fun scheduleIceDisconnectGrace() {
+        cancelIceDisconnectGrace()
+        val r = Runnable {
+            if (phase == CallPhase.CONNECTED) {
+                cleanup(saveLog = true)
+            }
+        }
+        iceDisconnectRunnable = r
+        mainHandler.postDelayed(r, 6_000L)
+    }
+
+    private fun cancelIceDisconnectGrace() {
+        iceDisconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        iceDisconnectRunnable = null
+    }
 
     init {
         loadCallHistory()
@@ -244,9 +293,28 @@ class SynloCallManager(private val appContext: Context) {
         val am = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (inCall) {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
-            am.isSpeakerphoneOn = speaker
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (speaker) {
+                    val speakerDev = am.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    if (speakerDev != null) {
+                        runCatching { am.setCommunicationDevice(speakerDev) }
+                    }
+                } else {
+                    runCatching { am.clearCommunicationDevice() }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speaker
+            }
         } else {
-            am.isSpeakerphoneOn = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { am.clearCommunicationDevice() }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
             am.mode = AudioManager.MODE_NORMAL
         }
     }
@@ -276,128 +344,149 @@ class SynloCallManager(private val appContext: Context) {
             cleanup(saveLog = false)
             return false
         }
+        scheduleRingTimeout()
         return true
     }
 
     fun acceptIncomingCall() {
-        if (phase != CallPhase.INCOMING_RINGING || peerUserId.isBlank()) return
-        stopRingtone()
-        isMuted = false
-        isCameraOff = false
-        isMinimized = false
-        isSpeakerOn = isVideoCall
-        configureAudioMode(inCall = true, speaker = isSpeakerOn)
-        setupPeerConnection(isVideoCall)
+        runOnMain {
+            if (phase != CallPhase.INCOMING_RINGING || peerUserId.isBlank()) return@runOnMain
+            cancelRingTimeout()
+            stopRingtone()
+            isMuted = false
+            isCameraOff = false
+            isMinimized = false
+            isSpeakerOn = isVideoCall
+            configureAudioMode(inCall = true, speaker = isSpeakerOn)
+            setupPeerConnection(isVideoCall)
 
-        val accept = JSONObject()
-            .put("type", "call_accept")
-            .put("target_user_id", peerUserId)
-            .put("is_video", isVideoCall)
-        SynloNotificationService.sendSignal(accept)
-        phase = CallPhase.CONNECTED
-        connectedAtMillis = System.currentTimeMillis()
+            val accept = JSONObject()
+                .put("type", "call_accept")
+                .put("target_user_id", peerUserId)
+                .put("is_video", isVideoCall)
+            SynloNotificationService.sendSignal(accept)
+            phase = CallPhase.CONNECTED
+            connectedAtMillis = System.currentTimeMillis()
+        }
     }
 
     fun rejectOrEndCall() {
-        val target = peerUserId
-        if (target.isNotBlank() && phase != CallPhase.IDLE) {
-            val sigType = if (phase == CallPhase.INCOMING_RINGING) "call_reject" else "call_hangup"
-            SynloNotificationService.sendSignal(
-                JSONObject()
-                    .put("type", sigType)
-                    .put("target_user_id", target)
-            )
-        }
-        cleanup(saveLog = true)
-    }
-
-    fun handleSignal(msg: JSONObject) {
-        val type = msg.optString("type", "")
-        val fromId = msg.optString("from_user_id", "")
-        val fromName = msg.optString("from_username", "Friend")
-
-        when (type) {
-            "call_invite" -> {
-                if (phase != CallPhase.IDLE) {
-                    SynloNotificationService.sendSignal(
-                        JSONObject().put("type", "call_reject").put("target_user_id", fromId)
-                    )
-                    return
-                }
-                peerUserId = fromId
-                peerName = fromName
-                isVideoCall = msg.optBoolean("is_video", false)
-                currentDirection = "incoming"
-                isMinimized = false
-                phase = CallPhase.INCOMING_RINGING
-                startRingtoneAndVibrate()
-
-                // Send immediate ringing receipt back to caller (WhatsApp Calling -> Ringing transition)
+        runOnMain {
+            val target = peerUserId
+            if (target.isNotBlank() && phase != CallPhase.IDLE) {
+                val sigType = if (phase == CallPhase.INCOMING_RINGING) "call_reject" else "call_hangup"
                 SynloNotificationService.sendSignal(
                     JSONObject()
-                        .put("type", "call_ringing")
-                        .put("target_user_id", fromId)
+                        .put("type", sigType)
+                        .put("target_user_id", target)
                 )
             }
+            cleanup(saveLog = true)
+        }
+    }
 
-            "call_ringing" -> {
-                if (phase == CallPhase.OUTGOING_CALLING && fromId == peerUserId) {
-                    phase = CallPhase.OUTGOING_RINGING
+    fun handleSignal(
+        msg: JSONObject,
+        onIncomingAccepted: ((callerName: String, isVideo: Boolean) -> Unit)? = null
+    ) {
+        runOnMain {
+            val type = msg.optString("type", "")
+            val fromId = msg.optString("from_user_id", "")
+            val fromName = msg.optString("from_username", "Friend").ifBlank { "Friend" }
+
+            when (type) {
+                "call_invite" -> {
+                    if (fromId.isBlank()) return@runOnMain
+                    if (phase != CallPhase.IDLE) {
+                        SynloNotificationService.sendSignal(
+                            JSONObject().put("type", "call_reject").put("target_user_id", fromId)
+                        )
+                        return@runOnMain
+                    }
+                    peerUserId = fromId
+                    peerName = fromName
+                    isVideoCall = msg.optBoolean("is_video", false)
+                    currentDirection = "incoming"
+                    isMinimized = false
+                    phase = CallPhase.INCOMING_RINGING
+                    startRingtoneAndVibrate()
+                    scheduleRingTimeout()
+                    onIncomingAccepted?.invoke(fromName, isVideoCall)
+
+                    // Send immediate ringing receipt back to caller (WhatsApp Calling -> Ringing transition)
+                    SynloNotificationService.sendSignal(
+                        JSONObject()
+                            .put("type", "call_ringing")
+                            .put("target_user_id", fromId)
+                    )
                 }
-            }
 
-            "call_accept" -> {
-                if ((phase == CallPhase.OUTGOING_CALLING || phase == CallPhase.OUTGOING_RINGING) && fromId == peerUserId) {
-                    configureAudioMode(inCall = true, speaker = isSpeakerOn)
-                    setupPeerConnection(isVideoCall)
-                    phase = CallPhase.CONNECTED
-                    connectedAtMillis = System.currentTimeMillis()
-                    createAndSendOffer()
+                "call_ringing" -> {
+                    if (phase == CallPhase.OUTGOING_CALLING && fromId == peerUserId) {
+                        phase = CallPhase.OUTGOING_RINGING
+                    }
                 }
-            }
 
-            "call_reject", "call_hangup" -> {
-                if (fromId == peerUserId || peerUserId.isBlank()) {
-                    cleanup(saveLog = true)
+                "call_accept" -> {
+                    if ((phase == CallPhase.OUTGOING_CALLING || phase == CallPhase.OUTGOING_RINGING) && fromId == peerUserId) {
+                        cancelRingTimeout()
+                        configureAudioMode(inCall = true, speaker = isSpeakerOn)
+                        setupPeerConnection(isVideoCall)
+                        phase = CallPhase.CONNECTED
+                        connectedAtMillis = System.currentTimeMillis()
+                        createAndSendOffer()
+                    }
                 }
-            }
 
-            "webrtc_offer" -> {
-                if (fromId != peerUserId) return
-                val sdp = msg.optString("sdp", "")
-                if (sdp.isBlank()) return
-                if (peerConnection == null) setupPeerConnection(isVideoCall)
-                peerConnection?.setRemoteDescription(
-                    SimpleSdpObserver {
-                        flushPendingIce()
-                        createAndSendAnswer()
-                    },
-                    SessionDescription(SessionDescription.Type.OFFER, sdp)
-                )
-            }
+                "call_reject", "call_hangup" -> {
+                    if (phase != CallPhase.IDLE && fromId == peerUserId) {
+                        cleanup(saveLog = true)
+                    } else if (phase == CallPhase.IDLE) {
+                        cancelCallNotification()
+                    }
+                }
 
-            "webrtc_answer" -> {
-                if (fromId != peerUserId) return
-                val sdp = msg.optString("sdp", "")
-                if (sdp.isBlank()) return
-                peerConnection?.setRemoteDescription(
-                    SimpleSdpObserver { flushPendingIce() },
-                    SessionDescription(SessionDescription.Type.ANSWER, sdp)
-                )
-            }
+                "webrtc_offer" -> {
+                    if (fromId != peerUserId || phase == CallPhase.IDLE) return@runOnMain
+                    val sdp = msg.optString("sdp", "")
+                    if (sdp.isBlank()) return@runOnMain
+                    if (peerConnection == null) setupPeerConnection(isVideoCall)
+                    peerConnection?.setRemoteDescription(
+                        SimpleSdpObserver {
+                            runOnMain {
+                                flushPendingIce()
+                                createAndSendAnswer()
+                            }
+                        },
+                        SessionDescription(SessionDescription.Type.OFFER, sdp)
+                    )
+                }
 
-            "webrtc_ice" -> {
-                if (fromId != peerUserId) return
-                val candidate = IceCandidate(
-                    msg.optString("sdpMid", ""),
-                    msg.optInt("sdpMLineIndex", 0),
-                    msg.optString("candidate", "")
-                )
-                val pc = peerConnection
-                if (pc != null && pc.remoteDescription != null) {
-                    pc.addIceCandidate(candidate)
-                } else {
-                    pendingRemoteIce.add(candidate)
+                "webrtc_answer" -> {
+                    if (fromId != peerUserId || phase == CallPhase.IDLE) return@runOnMain
+                    val sdp = msg.optString("sdp", "")
+                    if (sdp.isBlank()) return@runOnMain
+                    peerConnection?.setRemoteDescription(
+                        SimpleSdpObserver {
+                            runOnMain { flushPendingIce() }
+                        },
+                        SessionDescription(SessionDescription.Type.ANSWER, sdp)
+                    )
+                }
+
+                "webrtc_ice" -> {
+                    if (fromId != peerUserId || phase == CallPhase.IDLE) return@runOnMain
+                    val candidate = IceCandidate(
+                        msg.optString("sdpMid", ""),
+                        msg.optInt("sdpMLineIndex", 0),
+                        msg.optString("candidate", "")
+                    )
+                    val pc = peerConnection
+                    if (pc != null && pc.remoteDescription != null) {
+                        pc.addIceCandidate(candidate)
+                    } else {
+                        pendingRemoteIce.add(candidate)
+                    }
                 }
             }
         }
@@ -423,34 +512,48 @@ class SynloCallManager(private val appContext: Context) {
 
         peerConnection = f.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate) {
-                SynloNotificationService.sendSignal(
-                    JSONObject()
-                        .put("type", "webrtc_ice")
-                        .put("target_user_id", peerUserId)
-                        .put("sdpMid", candidate.sdpMid)
-                        .put("sdpMLineIndex", candidate.sdpMLineIndex)
-                        .put("candidate", candidate.sdp)
-                )
+                runOnMain {
+                    if (peerUserId.isBlank()) return@runOnMain
+                    SynloNotificationService.sendSignal(
+                        JSONObject()
+                            .put("type", "webrtc_ice")
+                            .put("target_user_id", peerUserId)
+                            .put("sdpMid", candidate.sdpMid)
+                            .put("sdpMLineIndex", candidate.sdpMLineIndex)
+                            .put("candidate", candidate.sdp)
+                    )
+                }
             }
 
             override fun onTrack(transceiver: RtpTransceiver?) {
                 val track = transceiver?.receiver?.track()
                 if (track is VideoTrack) {
-                    remoteVideoTrack = track
+                    runOnMain {
+                        if (phase != CallPhase.IDLE) remoteVideoTrack = track
+                    }
                 }
             }
 
             override fun onAddStream(stream: MediaStream?) {
-                stream?.videoTracks?.firstOrNull()?.let { remoteVideoTrack = it }
+                val track = stream?.videoTracks?.firstOrNull()
+                if (track != null) {
+                    runOnMain {
+                        if (phase != CallPhase.IDLE) remoteVideoTrack = track
+                    }
+                }
             }
 
             override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                if (newState == PeerConnection.IceConnectionState.DISCONNECTED ||
-                    newState == PeerConnection.IceConnectionState.FAILED ||
-                    newState == PeerConnection.IceConnectionState.CLOSED
-                ) {
-                    cleanup(saveLog = true)
+                runOnMain {
+                    when (newState) {
+                        PeerConnection.IceConnectionState.CONNECTED,
+                        PeerConnection.IceConnectionState.COMPLETED -> cancelIceDisconnectGrace()
+                        PeerConnection.IceConnectionState.DISCONNECTED -> scheduleIceDisconnectGrace()
+                        PeerConnection.IceConnectionState.FAILED,
+                        PeerConnection.IceConnectionState.CLOSED -> cleanup(saveLog = true)
+                        else -> {}
+                    }
                 }
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
@@ -493,13 +596,17 @@ class SynloCallManager(private val appContext: Context) {
         }
         pc.createOffer(object : SimpleSdpObserver({}) {
             override fun onCreateSuccess(desc: SessionDescription) {
-                pc.setLocalDescription(SimpleSdpObserver({}), desc)
-                SynloNotificationService.sendSignal(
-                    JSONObject()
-                        .put("type", "webrtc_offer")
-                        .put("target_user_id", peerUserId)
-                        .put("sdp", desc.description)
-                )
+                runOnMain {
+                    val activePc = peerConnection ?: return@runOnMain
+                    if (peerUserId.isBlank()) return@runOnMain
+                    activePc.setLocalDescription(SimpleSdpObserver({}), desc)
+                    SynloNotificationService.sendSignal(
+                        JSONObject()
+                            .put("type", "webrtc_offer")
+                            .put("target_user_id", peerUserId)
+                            .put("sdp", desc.description)
+                    )
+                }
             }
         }, constraints)
     }
@@ -509,13 +616,17 @@ class SynloCallManager(private val appContext: Context) {
         val constraints = MediaConstraints()
         pc.createAnswer(object : SimpleSdpObserver({}) {
             override fun onCreateSuccess(desc: SessionDescription) {
-                pc.setLocalDescription(SimpleSdpObserver({}), desc)
-                SynloNotificationService.sendSignal(
-                    JSONObject()
-                        .put("type", "webrtc_answer")
-                        .put("target_user_id", peerUserId)
-                        .put("sdp", desc.description)
-                )
+                runOnMain {
+                    val activePc = peerConnection ?: return@runOnMain
+                    if (peerUserId.isBlank()) return@runOnMain
+                    activePc.setLocalDescription(SimpleSdpObserver({}), desc)
+                    SynloNotificationService.sendSignal(
+                        JSONObject()
+                            .put("type", "webrtc_answer")
+                            .put("target_user_id", peerUserId)
+                            .put("sdp", desc.description)
+                    )
+                }
             }
         }, constraints)
     }
@@ -540,42 +651,57 @@ class SynloCallManager(private val appContext: Context) {
     }
 
     fun cleanup(saveLog: Boolean = false) {
-        if (saveLog && peerUserId.isNotBlank()) {
-            val dur = if (connectedAtMillis > 0L) (System.currentTimeMillis() - connectedAtMillis) / 1000L else 0L
-            val dir = when {
-                currentDirection == "incoming" && connectedAtMillis == 0L -> "missed"
-                else -> currentDirection
+        runOnMain {
+            if (isCleaningUp) return@runOnMain
+            if (phase == CallPhase.IDLE && peerConnection == null && peerUserId.isBlank()) {
+                stopRingtone()
+                return@runOnMain
             }
-            recordCallLog(dir, dur)
+            isCleaningUp = true
+            try {
+                cancelRingTimeout()
+                cancelIceDisconnectGrace()
+                if (saveLog && peerUserId.isNotBlank()) {
+                    val dur = if (connectedAtMillis > 0L) (System.currentTimeMillis() - connectedAtMillis) / 1000L else 0L
+                    val dir = when {
+                        currentDirection == "incoming" && connectedAtMillis == 0L -> "missed"
+                        else -> currentDirection
+                    }
+                    recordCallLog(dir, dur)
+                }
+                peerUserId = ""
+                peerName = ""
+                phase = CallPhase.IDLE
+                stopRingtone()
+                configureAudioMode(inCall = false, speaker = false)
+                runCatching { videoCapturer?.stopCapture() }
+                runCatching { videoCapturer?.dispose() }
+                videoCapturer = null
+                runCatching { surfaceHelper?.dispose() }
+                surfaceHelper = null
+                runCatching { localVideoTrack?.dispose() }
+                localVideoTrack = null
+                remoteVideoTrack = null
+                runCatching { videoSource?.dispose() }
+                videoSource = null
+                runCatching { localAudioTrack?.dispose() }
+                localAudioTrack = null
+                runCatching { audioSource?.dispose() }
+                audioSource = null
+                runCatching { peerConnection?.close() }
+                peerConnection = null
+                pendingRemoteIce.clear()
+                isVideoCall = false
+                isMuted = false
+                isSpeakerOn = false
+                isCameraOff = false
+                isMinimized = false
+                connectedAtMillis = 0L
+                currentDirection = "outgoing"
+            } finally {
+                isCleaningUp = false
+            }
         }
-        stopRingtone()
-        configureAudioMode(inCall = false, speaker = false)
-        runCatching { videoCapturer?.stopCapture() }
-        runCatching { videoCapturer?.dispose() }
-        videoCapturer = null
-        runCatching { surfaceHelper?.dispose() }
-        surfaceHelper = null
-        runCatching { localVideoTrack?.dispose() }
-        localVideoTrack = null
-        remoteVideoTrack = null
-        runCatching { videoSource?.dispose() }
-        videoSource = null
-        runCatching { localAudioTrack?.dispose() }
-        localAudioTrack = null
-        runCatching { audioSource?.dispose() }
-        audioSource = null
-        runCatching { peerConnection?.close() }
-        peerConnection = null
-        pendingRemoteIce.clear()
-        peerUserId = ""
-        peerName = ""
-        isVideoCall = false
-        isMuted = false
-        isSpeakerOn = false
-        isCameraOff = false
-        isMinimized = false
-        connectedAtMillis = 0L
-        phase = CallPhase.IDLE
     }
 }
 

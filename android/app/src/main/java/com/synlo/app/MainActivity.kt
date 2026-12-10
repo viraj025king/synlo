@@ -27,6 +27,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
+import android.util.LruCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -125,12 +128,49 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.core.content.FileProvider
 
+private data class NotificationNavTarget(
+    val openRoomCode: String = "",
+    val openRoomTitle: String = "",
+    val openIncomingCall: Boolean = false,
+    val seq: Long = 0L
+)
+
 class MainActivity : ComponentActivity() {
+    private var navTrigger by mutableStateOf<NotificationNavTarget?>(null)
+
+    private fun parseNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val roomCode = intent.getStringExtra("open_room_code").orEmpty().trim()
+        val roomTitle = intent.getStringExtra("open_room_title").orEmpty().trim()
+        val incomingCall = intent.getBooleanExtra("open_incoming_call", false)
+        if (roomCode.isNotBlank() || incomingCall) {
+            navTrigger = NotificationNavTarget(
+                openRoomCode = roomCode,
+                openRoomTitle = roomTitle,
+                openIncomingCall = incomingCall,
+                seq = System.nanoTime()
+            )
+            intent.removeExtra("open_room_code")
+            intent.removeExtra("open_room_title")
+            intent.removeExtra("open_incoming_call")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        parseNotificationIntent(intent)
         setContent {
-            SynloMobileApp()
+            SynloMobileApp(
+                notificationNav = navTrigger,
+                onConsumeNotificationNav = { navTrigger = null }
+            )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseNotificationIntent(intent)
     }
 }
 
@@ -557,7 +597,10 @@ private fun MessageTicksIcon(state: DeliveryState) {
 }
 
 @Composable
-fun SynloMobileApp() {
+private fun SynloMobileApp(
+    notificationNav: NotificationNavTarget? = null,
+    onConsumeNotificationNav: () -> Unit = {}
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
@@ -656,6 +699,10 @@ fun SynloMobileApp() {
     }
 
     fun requestCallStart(targetId: String, targetName: String, isVideo: Boolean) {
+        if (targetId != "__ACCEPT__" && callManager.phase != CallPhase.IDLE) {
+            android.widget.Toast.makeText(context, "A call is already in progress", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         val needed = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
         if (isVideo) needed.add(android.Manifest.permission.CAMERA)
         val missing = needed.filter {
@@ -715,6 +762,28 @@ fun SynloMobileApp() {
     }
     var wsRef by remember { mutableStateOf<WebSocket?>(null) }
 
+    fun clearSessionLocalState(closeReason: String) {
+        wsRef?.close(1000, closeReason)
+        wsRef = null
+        activeChat = null
+        showCallsHub = false
+        CurrentForegroundRoom.activeRoomCode = null
+        token = ""
+        user = null
+        friends = emptyList()
+        unseen = emptyList()
+        preloadedChats.clear()
+        locallyReadRooms.clear()
+        lastReadMsgIds.clear()
+        SynloNotificationService.stop(context)
+        prefs.edit()
+            .remove("token")
+            .remove("read_rooms_json")
+            .remove("read_msg_ids_json")
+            .remove("seen_push_keys")
+            .apply()
+    }
+
     var addingFriend by remember { mutableStateOf(false) }
     var openingAnonInbox by remember { mutableStateOf(false) }
     var unseenBusy by remember { mutableStateOf(false) }
@@ -733,18 +802,19 @@ fun SynloMobileApp() {
             if (activeChat?.code != alert.roomCode) {
                 val existing = preloadedChats[alert.roomCode].orEmpty()
                 val alreadyPresent = existing.takeLast(5).any {
-                    it.senderId == alert.senderId && it.content.trim() == alert.preview.trim()
+                    (alert.messageId.isNotBlank() && it.id == alert.messageId) ||
+                        (it.senderId == alert.senderId && it.content.trim() == alert.preview.trim())
                 }
                 if (!alreadyPresent) {
                     locallyReadRooms.remove(alert.roomCode)
                     val synthetic = ChatMessage(
-                        id = "push_${System.currentTimeMillis()}",
+                        id = alert.messageId.ifBlank { "push_${System.currentTimeMillis()}" },
                         roomCode = alert.roomCode,
                         senderId = alert.senderId,
                         senderName = alert.senderName,
                         content = alert.preview,
                         imageData = "",
-                        createdAt = java.time.Instant.now().toString(),
+                        createdAt = alert.createdAt.ifBlank { java.time.Instant.now().toString() },
                         deliveryState = DeliveryState.DELIVERED
                     )
                     preloadedChats[alert.roomCode] = existing + synthetic
@@ -841,46 +911,68 @@ fun SynloMobileApp() {
                 roomCode = target.code,
                 query = query,
                 onOpen = {
-                    sendReadReceipt(socketHolder, myCurrentId)
+                    scope.launch {
+                        sendReadReceipt(socketHolder, myCurrentId)
+                    }
                 },
                 onMessage = { incoming ->
-                    if (activeChat?.code == target.code) {
-                        val isMine = incoming.senderId == myCurrentId
-                        val resolvedState = when {
-                            !isMine -> DeliveryState.SEEN
-                            incoming.deliveryState == DeliveryState.SEEN -> DeliveryState.SEEN
-                            isMine && onlineCount > 1 -> DeliveryState.SEEN
-                            else -> DeliveryState.DELIVERED
-                        }
-                        val confirmedMsg = incoming.copy(deliveryState = resolvedState)
+                    scope.launch {
+                        if (activeChat?.code == target.code) {
+                            val isMine = incoming.senderId == myCurrentId
+                            val resolvedState = when {
+                                !isMine -> DeliveryState.SEEN
+                                incoming.deliveryState == DeliveryState.SEEN -> DeliveryState.SEEN
+                                isMine && onlineCount > 1 -> DeliveryState.SEEN
+                                else -> DeliveryState.DELIVERED
+                            }
+                            val confirmedMsg = incoming.copy(deliveryState = resolvedState)
 
-                        val updatedList = if (isMine) {
-                            val matchIdx = messages.indexOfFirst {
-                                it.senderId == myCurrentId &&
-                                    it.deliveryState == DeliveryState.SENT &&
-                                    ((incoming.clientNonce.isNotEmpty() && it.clientNonce == incoming.clientNonce) ||
-                                        (it.content == incoming.content && it.imageData == incoming.imageData))
-                            }
-                            if (matchIdx >= 0) {
-                                messages.toMutableList().apply { set(matchIdx, confirmedMsg) }
-                            } else if (messages.none { it.id == confirmedMsg.id }) {
-                                messages + confirmedMsg
+                            val updatedList = if (isMine) {
+                                val matchIdx = messages.indexOfFirst {
+                                    it.senderId == myCurrentId &&
+                                        it.deliveryState == DeliveryState.SENT &&
+                                        ((incoming.clientNonce.isNotEmpty() && it.clientNonce == incoming.clientNonce) ||
+                                            (it.content == incoming.content && it.imageData == incoming.imageData))
+                                }
+                                if (matchIdx >= 0) {
+                                    messages.toMutableList().apply { set(matchIdx, confirmedMsg) }
+                                } else if (messages.none { it.id == confirmedMsg.id }) {
+                                    messages + confirmedMsg
+                                } else {
+                                    messages
+                                }
                             } else {
-                                messages
+                                sendReadReceipt(socketHolder, myCurrentId)
+                                if (messages.none { it.id == confirmedMsg.id }) messages + confirmedMsg else messages
                             }
-                        } else {
-                            sendReadReceipt(socketHolder, myCurrentId)
-                            if (messages.none { it.id == confirmedMsg.id }) messages + confirmedMsg else messages
+                            messages = updatedList
+                            preloadedChats[target.code] = updatedList
+                            markRoomReadPersisted(target.code, confirmedMsg.id)
                         }
-                        messages = updatedList
-                        preloadedChats[target.code] = updatedList
                     }
                 },
                 onPresence = { count ->
-                    if (activeChat?.code == target.code) {
-                        onlineCount = count
-                        if (count > 1) {
-                            sendReadReceipt(socketHolder, myCurrentId)
+                    scope.launch {
+                        if (activeChat?.code == target.code) {
+                            onlineCount = count
+                            if (count > 1) {
+                                sendReadReceipt(socketHolder, myCurrentId)
+                                val markedSeen = messages.map { m ->
+                                    if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
+                                        m.copy(deliveryState = DeliveryState.SEEN)
+                                    } else {
+                                        m
+                                    }
+                                }
+                                messages = markedSeen
+                                preloadedChats[target.code] = markedSeen
+                            }
+                        }
+                    }
+                },
+                onSeenReceipt = { readerId ->
+                    scope.launch {
+                        if (activeChat?.code == target.code && readerId != myCurrentId) {
                             val markedSeen = messages.map { m ->
                                 if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
                                     m.copy(deliveryState = DeliveryState.SEEN)
@@ -893,36 +985,66 @@ fun SynloMobileApp() {
                         }
                     }
                 },
-                onSeenReceipt = { readerId ->
-                    if (activeChat?.code == target.code && readerId != myCurrentId) {
-                        val markedSeen = messages.map { m ->
-                            if (m.senderId == myCurrentId && m.deliveryState != DeliveryState.SENT) {
-                                m.copy(deliveryState = DeliveryState.SEEN)
-                            } else {
-                                m
-                            }
-                        }
-                        messages = markedSeen
-                        preloadedChats[target.code] = markedSeen
-                    }
-                },
                 onMessageDeleted = { deletedId ->
-                    if (activeChat?.code == target.code) {
-                        val updated = messages.map { m ->
-                            if (m.id == deletedId) {
-                                m.copy(content = "", imageData = "", deletedForAll = true)
-                            } else {
-                                m
+                    scope.launch {
+                        if (activeChat?.code == target.code) {
+                            val updated = messages.map { m ->
+                                if (m.id == deletedId) {
+                                    m.copy(content = "", imageData = "", deletedForAll = true)
+                                } else {
+                                    m
+                                }
                             }
+                            messages = updated
+                            preloadedChats[target.code] = updated
                         }
-                        messages = updated
-                        preloadedChats[target.code] = updated
                     }
                 },
                 onClosed = { }
             )
             socketHolder = ws
             wsRef = ws
+        }
+    }
+
+    LaunchedEffect(notificationNav?.seq, booting, user?.id, friends, unseen) {
+        val nav = notificationNav ?: return@LaunchedEffect
+        if (nav.openIncomingCall) {
+            callManager.setMinimizedState(false)
+            onConsumeNotificationNav()
+            return@LaunchedEffect
+        }
+        val roomCode = nav.openRoomCode
+        if (!booting && user != null && roomCode.isNotBlank()) {
+            val matchedFriend = friends.find { it.dmRoomCode.equals(roomCode, ignoreCase = true) }
+            val matchedUnseen = unseen.find { it.dmRoomCode.equals(roomCode, ignoreCase = true) }
+            val target = when {
+                matchedFriend != null -> ActiveChatTarget(
+                    code = matchedFriend.dmRoomCode,
+                    title = matchedFriend.displayName,
+                    badge = "@${matchedFriend.username}",
+                    isAnon = false,
+                    isUnseen = false,
+                    senderId = matchedFriend.friendId
+                )
+                matchedUnseen != null -> ActiveChatTarget(
+                    code = matchedUnseen.dmRoomCode,
+                    title = matchedUnseen.displayName,
+                    badge = "@${matchedUnseen.username}",
+                    isAnon = false,
+                    isUnseen = true,
+                    senderId = matchedUnseen.senderId
+                )
+                else -> ActiveChatTarget(
+                    code = roomCode,
+                    title = nav.openRoomTitle.ifBlank { "Chat" },
+                    badge = "",
+                    isAnon = false
+                )
+            }
+            showCallsHub = false
+            openChatRoom(target)
+            onConsumeNotificationNav()
         }
     }
 
@@ -1149,6 +1271,7 @@ fun SynloMobileApp() {
                     "calls" -> {
                         val currentUser = user
                         if (currentUser != null) {
+                            BackHandler { showCallsHub = false }
                             CallsHubScreen(
                                 friends = friends,
                                 callHistory = callManager.callHistory,
@@ -1361,16 +1484,7 @@ fun SynloMobileApp() {
                                         try {
                                             SynloApi.deleteAccount(token)
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            wsRef?.close(1000, "account_deleted")
-                                            wsRef = null
-                                            activeChat = null
-                                    CurrentForegroundRoom.activeRoomCode = null
-                                            token = ""
-                                            user = null
-                                            friends = emptyList()
-                                            unseen = emptyList()
-                                            preloadedChats.clear()
-                                            prefs.edit().remove("token").apply()
+                                            clearSessionLocalState("account_deleted")
                                             onSuccessClose()
                                             statusMessage = "Account permanently deleted"
                                         } catch (e: Exception) {
@@ -1381,14 +1495,7 @@ fun SynloMobileApp() {
                                     }
                                 },
                                 onLogout = {
-                                    wsRef?.close(1000, "logout")
-                                    wsRef = null
-                                    token = ""
-                                    user = null
-                                    friends = emptyList()
-                                    unseen = emptyList()
-                                    preloadedChats.clear()
-                                    prefs.edit().remove("token").apply()
+                                    clearSessionLocalState("logout")
                                     statusMessage = "Signed out"
                                 }
                             )
@@ -1467,6 +1574,16 @@ fun SynloMobileApp() {
                 }
             }
         }
+
+        BackHandler(enabled = callManager.phase == CallPhase.CONNECTED && !callManager.isMinimized) {
+            callManager.setMinimizedState(true)
+        }
+        SynloCallOverlay(
+            callManager = callManager,
+            onAcceptWithPermissions = {
+                requestCallStart("__ACCEPT__", "", callManager.isVideoCall)
+            }
+        )
     }
 }
 
@@ -1543,8 +1660,8 @@ private fun GhostMaskIcon(tint: Color = CyanNeon) {
         val dome = Path().apply {
             moveTo(w * 0.22f, h * 0.84f)
             lineTo(w * 0.22f, h * 0.45f)
-            quadraticBezierTo(w * 0.22f, h * 0.14f, w * 0.5f, h * 0.14f)
-            quadraticBezierTo(w * 0.78f, h * 0.14f, w * 0.78f, h * 0.45f)
+            quadraticTo(w * 0.22f, h * 0.14f, w * 0.5f, h * 0.14f)
+            quadraticTo(w * 0.78f, h * 0.14f, w * 0.78f, h * 0.45f)
             lineTo(w * 0.78f, h * 0.84f)
             lineTo(w * 0.64f, h * 0.72f)
             lineTo(w * 0.5f, h * 0.84f)
@@ -3059,13 +3176,26 @@ private fun ChatScreen(
     }
 
     val lastMsgId = messages.lastOrNull()?.id.orEmpty()
-    var openedAtMs by remember(target.code) { mutableLongStateOf(System.currentTimeMillis()) }
+    val openedAtMs = remember(target.code) { System.currentTimeMillis() }
+    var initialAnchorPending by remember(target.code) { mutableStateOf(true) }
+    var hasUserScrolledUp by remember(target.code) { mutableStateOf(false) }
+
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (listState.isScrollInProgress && !isAtBottom) {
+            hasUserScrolledUp = true
+            initialAnchorPending = false
+        } else if (isAtBottom) {
+            hasUserScrolledUp = false
+        }
+    }
+
     LaunchedEffect(target.code, messages.size, lastMsgId) {
         if (messages.isNotEmpty()) {
             androidx.compose.runtime.withFrameNanos { }
-            val withinInitialLoad = (System.currentTimeMillis() - openedAtMs) < 1500L
-            if (withinInitialLoad) {
+            val withinInitialLoad = (System.currentTimeMillis() - openedAtMs) < 3500L
+            if (initialAnchorPending || (withinInitialLoad && !hasUserScrolledUp)) {
                 listState.scrollToItem(messages.lastIndex, scrollOffset = Int.MAX_VALUE)
+                initialAnchorPending = false
             } else if (isAtBottom) {
                 listState.animateScrollToItem(messages.lastIndex)
             }
@@ -3608,7 +3738,7 @@ private fun ChatScreen(
                                         fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
                                     )
                                 } else {
-                                    val bmp = remember(m.imageData) { decodeDataUrlBitmap(m.imageData) }
+                                    val bmp = rememberDecodedDataUrlBitmap(m.imageData)
                                     if (bmp != null) {
                                         Image(
                                             bitmap = bmp.asImageBitmap(),
@@ -3669,7 +3799,7 @@ private fun ChatScreen(
 
             AnimatedVisibility(visible = pendingImages.isNotEmpty()) {
                 val firstImg = pendingImages.firstOrNull().orEmpty()
-                val previewBmp = remember(firstImg) { decodeDataUrlBitmap(firstImg) }
+                val previewBmp = rememberDecodedDataUrlBitmap(firstImg)
                 Surface(
                     color = BgCard,
                     shape = RoundedCornerShape(16.dp),
@@ -3822,6 +3952,39 @@ private fun ChatScreen(
             }
         }
     }
+}
+
+private val synloBitmapCache = object : LruCache<String, android.graphics.Bitmap>(12 * 1024) {
+    override fun sizeOf(key: String, value: android.graphics.Bitmap): Int {
+        return (value.byteCount / 1024).coerceAtLeast(1)
+    }
+}
+
+@Composable
+private fun rememberDecodedDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
+    val key = remember(dataUrl) {
+        if (dataUrl.isBlank()) "" else "${dataUrl.length}_${dataUrl.hashCode()}"
+    }
+    val cached = if (key.isNotEmpty()) synloBitmapCache.get(key) else null
+    val state = produceState(initialValue = cached, key1 = key) {
+        if (key.isEmpty()) {
+            value = null
+            return@produceState
+        }
+        val fromCache = synloBitmapCache.get(key)
+        if (fromCache != null) {
+            value = fromCache
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.Default) {
+            decodeDataUrlBitmap(dataUrl)
+        }
+        if (decoded != null) {
+            synloBitmapCache.put(key, decoded)
+        }
+        value = decoded
+    }
+    return state.value
 }
 
 private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {

@@ -30,8 +30,14 @@ class SynloNotificationService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
+    @Volatile
     private var activeWs: WebSocket? = null
+    @Volatile
+    private var activeUserId: String = ""
+    @Volatile
+    private var activeToken: String = ""
     private val seenPushKeys = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    private val recentNoIdPushTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val wsClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
@@ -52,7 +58,12 @@ class SynloNotificationService : Service() {
         val prefs = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
         if (intent?.action == ACTION_STOP) {
             prefs.edit().remove("notif_user_id").remove("notif_token").apply()
+            activeUserId = ""
+            activeToken = ""
+            connectJob?.cancel()
+            connectJob = null
             activeWs?.close(1000, "logout")
+            activeWs = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -94,9 +105,17 @@ class SynloNotificationService : Service() {
     }
 
     private fun startSocketLoop(userId: String, token: String) {
+        if (connectJob?.isActive == true && activeUserId == userId && activeToken == token && activeWs != null) {
+            return
+        }
+        activeUserId = userId
+        activeToken = token
         connectJob?.cancel()
+        activeWs?.close(1000, "reconnect")
+        activeWs = null
         connectJob = serviceScope.launch {
             while (isActive) {
+                var currentWs: WebSocket? = null
                 try {
                     val encodedToken = URLEncoder.encode(token, "UTF-8")
                     val req = Request.Builder()
@@ -117,14 +136,22 @@ class SynloNotificationService : Service() {
                             closedSignal = true
                         }
                     })
+                    currentWs = ws
                     activeWs = ws
 
                     while (isActive && !closedSignal) {
                         delay(3000)
                     }
                 } catch (_: Exception) {
+                } finally {
+                    currentWs?.close(1000, "loop_exit")
+                    if (activeWs === currentWs) {
+                        activeWs = null
+                    }
                 }
-                delay(4000)
+                if (isActive) {
+                    delay(4000)
+                }
             }
         }
     }
@@ -134,16 +161,10 @@ class SynloNotificationService : Service() {
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val type = obj.optString("type", "")
         if (type.startsWith("call_") || type.startsWith("webrtc_")) {
-            SynloCallHolder.get(applicationContext).handleSignal(obj)
-            SynloLiveBus.emitSignal(obj)
-            if (type == "call_invite") {
-                val callerName = obj.optString("from_username", "Friend")
-                val isVideo = obj.optBoolean("is_video", false)
+            SynloCallHolder.get(applicationContext).handleSignal(obj) { callerName, isVideo ->
                 postIncomingCallNotification(callerName, isVideo)
-            } else if (type == "call_hangup" || type == "call_reject") {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.cancel(9091)
             }
+            SynloLiveBus.emitSignal(obj)
             return
         }
         if (type == "new_dm_notification") {
@@ -151,12 +172,29 @@ class SynloNotificationService : Service() {
             val msgId = obj.optString("message_id", obj.optString("id", ""))
             val createdAt = obj.optString("created_at", "")
             val previewCheck = obj.optString("preview", obj.optString("content", ""))
-            val dedupKey = if (msgId.isNotBlank()) "id:$msgId" else "$roomCode|$createdAt|$previewCheck"
-            if (!seenPushKeys.add(dedupKey)) return
-            val sp = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
-            val seenSet = sp.getStringSet("seen_push_keys", emptySet()) ?: emptySet()
-            if (dedupKey in seenSet) return
-            sp.edit().putStringSet("seen_push_keys", (seenSet.toList().takeLast(200) + dedupKey).toSet()).apply()
+            if (msgId.isNotBlank() || createdAt.isNotBlank()) {
+                val dedupKey = if (msgId.isNotBlank()) "id:$msgId" else "$roomCode|$createdAt|$previewCheck"
+                synchronized(seenPushKeys) {
+                    if (!seenPushKeys.add(dedupKey)) return
+                    while (seenPushKeys.size > 300) {
+                        val first = seenPushKeys.firstOrNull() ?: break
+                        seenPushKeys.remove(first)
+                    }
+                }
+                val sp = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+                val seenSet = sp.getStringSet("seen_push_keys", emptySet()) ?: emptySet()
+                if (dedupKey in seenSet) return
+                val updatedSet = (seenSet.filter { !it.contains("||") }.takeLast(199) + dedupKey).toSet()
+                sp.edit().putStringSet("seen_push_keys", updatedSet).apply()
+            } else {
+                val burstKey = "$roomCode|$previewCheck"
+                val now = System.currentTimeMillis()
+                val prev = recentNoIdPushTimes.put(burstKey, now)
+                if (prev != null && (now - prev) < 2500L) return
+                if (recentNoIdPushTimes.size > 100) {
+                    recentNoIdPushTimes.entries.removeIf { (now - it.value) > 10_000L }
+                }
+            }
             val senderName = obj.optString("sender_name", "New Message")
             val preview = obj.optString("preview", "Sent you a message")
             if (roomCode.isNotBlank() && CurrentForegroundRoom.activeRoomCode != roomCode) {
@@ -165,7 +203,9 @@ class SynloNotificationService : Service() {
                         roomCode = roomCode,
                         senderId = obj.optString("sender_id", ""),
                         senderName = senderName,
-                        preview = preview
+                        preview = preview,
+                        messageId = msgId,
+                        createdAt = createdAt
                     )
                 )
                 postDmNotification(roomCode, senderName, preview)
@@ -336,7 +376,9 @@ data class IncomingDmAlert(
     val roomCode: String,
     val senderId: String,
     val senderName: String,
-    val preview: String
+    val preview: String,
+    val messageId: String = "",
+    val createdAt: String = ""
 )
 
 object SynloLiveBus {

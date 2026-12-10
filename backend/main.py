@@ -401,6 +401,8 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                                 {
                                     "type": "new_dm_notification",
                                     "room_code": code,
+                                    "message_id": str(saved.get("id", "")),
+                                    "created_at": str(saved.get("created_at", "")),
                                     "sender_id": client_id,
                                     "sender_name": sender_name,
                                     "preview": preview_text[:140],
