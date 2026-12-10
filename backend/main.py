@@ -59,6 +59,7 @@ class LoginRequest(BaseModel):
 class ProfileUpdateRequest(BaseModel):
     username: str = ""
     bio: Optional[str] = None
+    avatar_data: Optional[str] = None
 
 class AddFriendRequest(BaseModel):
     username: str
@@ -234,7 +235,7 @@ def logout(authorization: Optional[str] = Header(default=None)):
 @app.post("/api/profile/update")
 def update_profile(req: ProfileUpdateRequest, authorization: Optional[str] = Header(default=None)):
     user = _require_user(authorization)
-    updated, err = db.update_user_profile(user["id"], req.username, req.bio)
+    updated, err = db.update_user_profile(user["id"], req.username, req.bio, req.avatar_data)
     if err:
         raise HTTPException(status_code=400, detail=err)
     return {"user": updated}
@@ -369,6 +370,9 @@ async def ws_chat(websocket: WebSocket, room_code: str):
         db.ensure_room(code, f"Anon {code}", is_anonymous=True)
 
     await manager.connect(code, websocket, client_id, sender_name)
+    if user:
+        db.mark_room_messages_seen(code, client_id)
+        await manager.broadcast(code, {"type": "read", "reader_id": client_id})
     try:
         while True:
             raw = await websocket.receive_text()
@@ -376,8 +380,10 @@ async def ws_chat(websocket: WebSocket, room_code: str):
             msg_type = data.get("type")
 
             if msg_type in ("read", "seen"):
-                reader_id = str(data.get("reader_id") or data.get("user_id") or "").strip()
-                await manager.broadcast(room_code, {"type": "read", "reader_id": reader_id})
+                reader_id = str(data.get("reader_id") or data.get("user_id") or client_id or "").strip()
+                if reader_id:
+                    db.mark_room_messages_seen(code, reader_id)
+                await manager.broadcast(code, {"type": "read", "reader_id": reader_id})
                 continue
             if msg_type == "message":
                 content = (data.get("content") or "").strip()

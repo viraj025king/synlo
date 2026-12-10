@@ -325,19 +325,29 @@ def init_db():
     if USE_PG:
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS uid TEXT")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for_all INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS seen_by TEXT DEFAULT ''")
     else:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "uid" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN uid TEXT")
         if "bio" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''")
+        if "avatar_data" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN avatar_data TEXT DEFAULT ''")
+        msg_cols = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+        if "deleted_for" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN deleted_for TEXT DEFAULT ''")
+        if "deleted_for_all" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN deleted_for_all INTEGER DEFAULT 0")
+        if "seen_by" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN seen_by TEXT DEFAULT ''")
     # Backfill missing 8-digit UIDs for existing accounts
-    import random
     missing_uid_rows = conn.execute("SELECT id FROM users WHERE uid IS NULL OR uid = ''").fetchall()
     for r in missing_uid_rows:
-        candidate = str(random.randint(10000001, 99999999))
+        candidate = _generate_unique_uid(conn)
         conn.execute("UPDATE users SET uid = ? WHERE id = ?", (candidate, r["id"]))
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uid ON users(uid)")
     conn.execute("ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS otp_code_hash TEXT")
@@ -529,6 +539,7 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
         return None, "An account with this email or mobile number already exists."
 
     user_id = secrets.token_hex(12)
+    uid_val = _generate_unique_uid(conn)
     now_iso = _now_iso()
     email_val = ch["contact_value"] if ch["contact_type"] == "email" else None
     phone_val = ch["contact_value"] if ch["contact_type"] == "phone" else None
@@ -536,10 +547,10 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
     try:
         conn.execute(
             """
-            INSERT INTO users (id, username, email, phone, display_name, password_hash, is_verified, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            INSERT INTO users (id, username, email, phone, display_name, password_hash, is_verified, created_at, uid, bio, avatar_data)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, '', '')
             """,
-            (user_id, ch["username"], email_val, phone_val, ch["display_name"], ch["password_hash"], now_iso),
+            (user_id, ch["username"], email_val, phone_val, ch["display_name"], ch["password_hash"], now_iso, uid_val),
         )
     except Exception:
         conn.close()
@@ -562,6 +573,9 @@ def verify_registration_otp(challenge_id: str, otp_code: str):
             "id": user_id,
             "username": ch["username"],
             "display_name": ch["display_name"],
+            "uid": uid_val,
+            "bio": "",
+            "avatar_data": "",
         },
     }, None
 
@@ -578,11 +592,11 @@ def login_user(identifier: str, password: str):
     ctype, norm_contact, _ = normalize_contact(raw_id)
     conn = _DB()
     if ctype == "email":
-        conn.execute("SELECT id, username, display_name, password_hash FROM users WHERE email = ?", (norm_contact,))
+        conn.execute("SELECT id, username, display_name, password_hash, COALESCE(uid, '') AS uid, COALESCE(bio, '') AS bio, COALESCE(avatar_data, '') AS avatar_data FROM users WHERE email = ?", (norm_contact,))
     elif ctype == "phone":
-        conn.execute("SELECT id, username, display_name, password_hash FROM users WHERE phone = ?", (norm_contact,))
+        conn.execute("SELECT id, username, display_name, password_hash, COALESCE(uid, '') AS uid, COALESCE(bio, '') AS bio, COALESCE(avatar_data, '') AS avatar_data FROM users WHERE phone = ?", (norm_contact,))
     else:
-        conn.execute("SELECT id, username, display_name, password_hash FROM users WHERE username = ?", (raw_id,))
+        conn.execute("SELECT id, username, display_name, password_hash, COALESCE(uid, '') AS uid, COALESCE(bio, '') AS bio, COALESCE(avatar_data, '') AS avatar_data FROM users WHERE username = ?", (raw_id,))
 
     row = conn.cur.fetchone()
     conn.close()
@@ -594,6 +608,10 @@ def login_user(identifier: str, password: str):
     _clear_login_failures(raw_id)
     token = secrets.token_urlsafe(32)
     conn2 = _DB()
+    uid_val = row["uid"]
+    if not uid_val:
+        uid_val = _generate_unique_uid(conn2)
+        conn2.execute("UPDATE users SET uid = ? WHERE id = ?", (uid_val, row["id"]))
     conn2.execute(
         "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
         (token, row["id"], _now_iso()),
@@ -607,6 +625,9 @@ def login_user(identifier: str, password: str):
             "id": row["id"],
             "username": row["username"],
             "display_name": row["display_name"],
+            "uid": uid_val,
+            "bio": row["bio"] or "",
+            "avatar_data": row["avatar_data"] or "",
         },
     }, None
 
@@ -617,7 +638,7 @@ def get_user_by_token(token: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT u.id, u.username, u.display_name
+        SELECT u.id, u.username, u.display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio, COALESCE(u.avatar_data, '') AS avatar_data
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token = ?
@@ -625,8 +646,17 @@ def get_user_by_token(token: str):
         (token,),
     )
     row = conn.cur.fetchone()
+    if not row:
+        conn.close()
+        return None
+    user_dict = dict(row)
+    if not user_dict.get("uid"):
+        uid_val = _generate_unique_uid(conn)
+        conn.execute("UPDATE users SET uid = ? WHERE id = ?", (uid_val, user_dict["id"]))
+        conn.commit()
+        user_dict["uid"] = uid_val
     conn.close()
-    return dict(row) if row else None
+    return user_dict
 
 
 
@@ -717,7 +747,7 @@ def add_friend_chat(user_id: str, friend_username: str):
         return None, "Enter a friend's username."
 
     conn = _DB()
-    conn.execute("SELECT id, username, display_name, uid, COALESCE(bio, '') AS bio FROM users WHERE LOWER(username) = LOWER(?) OR uid = ?", (clean_friend.lstrip("@"), clean_friend.lstrip("@")))
+    conn.execute("SELECT id, username, display_name, uid, COALESCE(bio, '') AS bio, COALESCE(avatar_data, '') AS avatar_data FROM users WHERE LOWER(username) = LOWER(?) OR uid = ?", (clean_friend.lstrip("@"), clean_friend.lstrip("@")))
     friend = conn.cur.fetchone()
     if not friend:
         conn.close()
@@ -780,6 +810,9 @@ def add_friend_chat(user_id: str, friend_username: str):
         "username": friend["username"],
         "display_name": friend["display_name"],
         "dm_room_code": dm_code,
+        "uid": friend["uid"] or "",
+        "bio": friend["bio"] or "",
+        "avatar_data": friend["avatar_data"] or "",
     }, None
 
 
@@ -787,7 +820,7 @@ def get_friends(user_id: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT f.friend_user_id AS friend_id, f.dm_room_code, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio
+        SELECT f.friend_user_id AS friend_id, f.dm_room_code, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio, COALESCE(u.avatar_data, '') AS avatar_data
         FROM friends f
         JOIN users u ON u.id = f.friend_user_id
         WHERE f.user_id = ?
@@ -860,7 +893,7 @@ def get_unseen_requests(user_id: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT r.sender_id, r.dm_room_code, r.updated_at, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid,
+        SELECT r.sender_id, r.dm_room_code, r.updated_at, u.username, u.username AS display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.avatar_data, '') AS avatar_data,
                (
                    SELECT m.content FROM messages m
                    WHERE m.room_code = r.dm_room_code
@@ -992,7 +1025,38 @@ def save_message(room_code: str, sender_id: str, sender_name: str, content: str 
         row = conn.cur.fetchone()
     conn.commit()
     conn.close()
-    return dict(row)
+    res = dict(row)
+    res["seen"] = False
+    res["status"] = "delivered"
+    return res
+
+
+def mark_room_messages_seen(room_code: str, reader_id: str):
+    rid = (reader_id or "").strip()
+    code_u = (room_code or "").strip().upper()
+    if not rid or not code_u:
+        return
+    conn = _DB()
+    try:
+        conn.execute(
+            "SELECT id, sender_id, COALESCE(seen_by, '') AS seen_by FROM messages WHERE room_code = ? AND sender_id != ?",
+            (code_u, rid),
+        )
+        rows = conn.cur.fetchall()
+        updated_any = False
+        for r in rows:
+            existing = [x.strip() for x in (r["seen_by"] or "").split(",") if x.strip()]
+            if rid not in existing:
+                existing.append(rid)
+                conn.execute(
+                    "UPDATE messages SET seen_by = ? WHERE id = ?",
+                    (",".join(existing), r["id"]),
+                )
+                updated_any = True
+        if updated_any:
+            conn.commit()
+    finally:
+        conn.close()
 
 
 def get_messages(room_code: str, limit: int = 200, viewer_id: str = ""):
@@ -1017,6 +1081,11 @@ def get_messages(room_code: str, limit: int = 200, viewer_id: str = ""):
         if item.get("deleted_for_all"):
             item["content"] = ""
             item["image_data"] = ""
+        seen_list = [x.strip() for x in (item.get("seen_by") or "").split(",") if x.strip()]
+        sender_id_str = str(item.get("sender_id") or "")
+        is_seen = any(uid != sender_id_str for uid in seen_list)
+        item["seen"] = is_seen
+        item["status"] = "seen" if is_seen else "delivered"
         result.append(item)
     return result
 
@@ -1100,7 +1169,7 @@ def get_user_public_profile(user_id: str) -> dict:
     conn = _DB()
     try:
         conn.execute(
-            "SELECT id, username, uid, COALESCE(bio, '') AS bio, email, phone FROM users WHERE id = ?",
+            "SELECT id, username, uid, COALESCE(bio, '') AS bio, COALESCE(avatar_data, '') AS avatar_data, email, phone FROM users WHERE id = ?",
             (user_id,),
         )
         row = conn.cur.fetchone()
@@ -1117,15 +1186,16 @@ def get_user_public_profile(user_id: str) -> dict:
             "display_name": row["username"],
             "uid": uid_val,
             "bio": row["bio"] or "",
+            "avatar_data": row["avatar_data"] or "",
         }
     finally:
         conn.close()
 
 
-def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
+def update_user_profile(user_id: str, new_username: str = "", bio: str = None, avatar_data: str = None):
     conn = _DB()
     try:
-        conn.execute("SELECT id, username, uid, COALESCE(bio, '') AS bio FROM users WHERE id = ?", (user_id,))
+        conn.execute("SELECT id, username, uid, COALESCE(bio, '') AS bio, COALESCE(avatar_data, '') AS avatar_data FROM users WHERE id = ?", (user_id,))
         row = conn.cur.fetchone()
         if not row:
             return None, "Account not found"
@@ -1143,10 +1213,17 @@ def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
                 return None, f"@{norm} is already taken"
             target_username = norm
         target_bio = (row["bio"] or "") if bio is None else str(bio).strip()[:140]
+        if avatar_data is None:
+            target_avatar = row["avatar_data"] or ""
+        else:
+            cleaned_avatar = str(avatar_data).strip()
+            if len(cleaned_avatar) > 450_000:
+                return None, "Profile photo is too large"
+            target_avatar = cleaned_avatar
         uid_val = row["uid"] or _generate_unique_uid(conn)
         conn.execute(
-            "UPDATE users SET username = ?, display_name = ?, uid = ?, bio = ? WHERE id = ?",
-            (target_username, target_username, uid_val, target_bio, user_id),
+            "UPDATE users SET username = ?, display_name = ?, uid = ?, bio = ?, avatar_data = ? WHERE id = ?",
+            (target_username, target_username, uid_val, target_bio, target_avatar, user_id),
         )
         conn.execute(
             "UPDATE messages SET sender_name = ? WHERE sender_id = ?",
@@ -1159,6 +1236,7 @@ def update_user_profile(user_id: str, new_username: str = "", bio: str = None):
             "display_name": target_username,
             "uid": uid_val,
             "bio": target_bio,
+            "avatar_data": target_avatar,
         }, None
     finally:
         conn.close()

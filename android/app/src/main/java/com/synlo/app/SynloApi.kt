@@ -32,7 +32,8 @@ data class UserProfile(
     val username: String,
     val displayName: String,
     val uid: String = "",
-    val bio: String = ""
+    val bio: String = "",
+    val avatarData: String = ""
 )
 
 data class FriendItem(
@@ -41,7 +42,8 @@ data class FriendItem(
     val displayName: String,
     val dmRoomCode: String,
     val uid: String = "",
-    val bio: String = ""
+    val bio: String = "",
+    val avatarData: String = ""
 )
 
 data class UnseenItem(
@@ -51,7 +53,8 @@ data class UnseenItem(
     val dmRoomCode: String,
     val preview: String = "",
     val updatedAt: String = "",
-    val uid: String = ""
+    val uid: String = "",
+    val avatarData: String = ""
 )
 
 enum class DeliveryState {
@@ -79,7 +82,8 @@ data class ActiveChatTarget(
     val badge: String,
     val isAnon: Boolean,
     val isUnseen: Boolean = false,
-    val senderId: String? = null
+    val senderId: String? = null,
+    val avatarData: String = ""
 )
 
 data class OtpStartResult(
@@ -163,11 +167,7 @@ object SynloApi {
                 if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Invalid code"))
                 val token = obj.getString("token")
                 val u = obj.getJSONObject("user")
-                token to UserProfile(
-                    id = u.getString("id"),
-                    username = u.getString("username"),
-                    displayName = u.getString("display_name")
-                )
+                token to parseUserProfile(u)
             }
         }
 
@@ -186,11 +186,7 @@ object SynloApi {
                 if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Could not log in"))
                 val token = obj.getString("token")
                 val u = obj.getJSONObject("user")
-                token to UserProfile(
-                    id = u.getString("id"),
-                    username = u.getString("username"),
-                    displayName = u.getString("display_name")
-                )
+                token to parseUserProfile(u)
             }
         }
 
@@ -206,11 +202,7 @@ object SynloApi {
                 val obj = JSONObject(raw)
                 if (!resp.isSuccessful) throw Exception(obj.optString("detail", "Session expired"))
                 val u = obj.getJSONObject("user")
-                val user = UserProfile(
-                    id = u.getString("id"),
-                    username = u.getString("username"),
-                    displayName = u.getString("display_name")
-                )
+                val user = parseUserProfile(u)
                 Triple(user, parseFriends(obj.optJSONArray("friends")), parseUnseen(obj.optJSONArray("unseen")))
             }
         }
@@ -254,11 +246,19 @@ object SynloApi {
     }
 
 
-    suspend fun updateProfile(token: String, username: String, bio: String): UserProfile =
+    suspend fun updateProfile(
+        token: String,
+        username: String,
+        bio: String,
+        avatarData: String? = null
+    ): UserProfile =
         withContext(Dispatchers.IO) {
             val payload = JSONObject()
                 .put("username", username.trim())
                 .put("bio", bio.trim())
+            if (avatarData != null) {
+                payload.put("avatar_data", avatarData)
+            }
             val body = payload.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder()
                 .url("$BASE_URL/api/profile/update")
@@ -272,13 +272,7 @@ object SynloApi {
                     throw IllegalStateException(obj.optString("detail", "Could not update profile"))
                 }
                 val u = obj.getJSONObject("user")
-                UserProfile(
-                    id = u.getString("id"),
-                    username = u.getString("username"),
-                    displayName = u.getString("username"),
-                    uid = u.optString("uid", ""),
-                    bio = u.optString("bio", "")
-                )
+                parseUserProfile(u)
             }
         }
 
@@ -435,6 +429,35 @@ object SynloApi {
         "data:image/jpeg;base64,$b64"
     }
 
+    suspend fun uriToAvatarDataUrl(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
+        val original = input.use { BitmapFactory.decodeStream(it) } ?: return@withContext null
+        val side = minOf(original.width, original.height).coerceAtLeast(1)
+        val x = ((original.width - side) / 2).coerceAtLeast(0)
+        val y = ((original.height - side) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(original, x, y, side, side)
+        val scaled = Bitmap.createScaledBitmap(cropped, 320, 320, true)
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        if (cropped !== original) cropped.recycle()
+        if (scaled !== cropped && scaled !== original) scaled.recycle()
+        original.recycle()
+        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        "data:image/jpeg;base64,$b64"
+    }
+
+    private fun parseUserProfile(u: JSONObject): UserProfile {
+        val uname = u.optString("username", "")
+        return UserProfile(
+            id = u.getString("id"),
+            username = uname,
+            displayName = u.optString("display_name", uname).ifBlank { uname },
+            uid = u.optString("uid", ""),
+            bio = u.optString("bio", ""),
+            avatarData = u.optString("avatar_data", "")
+        )
+    }
+
     private fun parseFriends(arr: JSONArray?): List<FriendItem> {
         if (arr == null) return emptyList()
         return List(arr.length()) { idx ->
@@ -443,7 +466,10 @@ object SynloApi {
                 friendId = item.getString("friend_id"),
                 username = item.getString("username"),
                 displayName = item.getString("display_name"),
-                dmRoomCode = item.getString("dm_room_code")
+                dmRoomCode = item.getString("dm_room_code"),
+                uid = item.optString("uid", ""),
+                bio = item.optString("bio", ""),
+                avatarData = item.optString("avatar_data", "")
             )
         }
     }
@@ -457,7 +483,10 @@ object SynloApi {
                 username = item.getString("username"),
                 displayName = item.getString("display_name"),
                 dmRoomCode = item.getString("dm_room_code"),
-                preview = item.optString("last_message", "Sent you a message")
+                preview = item.optString("last_message", "Sent you a message"),
+                updatedAt = item.optString("updated_at", ""),
+                uid = item.optString("uid", ""),
+                avatarData = item.optString("avatar_data", "")
             )
         }
     }

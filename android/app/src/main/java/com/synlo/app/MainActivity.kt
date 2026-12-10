@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -226,7 +229,7 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
 
 private fun currentClockHHmm(): String {
     return try {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        SimpleDateFormat("h:mm a", Locale.US).format(Date()).lowercase(Locale.US)
     } catch (_: Exception) {
         ""
     }
@@ -235,7 +238,19 @@ private fun currentClockHHmm(): String {
 private fun formatMessageClockLocal(raw: String): String {
     val clean = raw.trim()
     if (clean.isEmpty()) return ""
-    if (clean.length == 5 && clean[2] == ':') return clean
+    // Already 12-hour formatted (e.g. "3:41 pm")
+    if (Regex("^\\d{1,2}:\\d{2}\\s*[ap]m$", RegexOption.IGNORE_CASE).matches(clean)) {
+        return clean.replace(Regex("\\s+"), " ").lowercase(Locale.US)
+    }
+    // Plain 24-hour "HH:mm" (e.g. "13:41")
+    if (clean.length == 5 && clean[2] == ':') {
+        return try {
+            val parsed = SimpleDateFormat("HH:mm", Locale.US).parse(clean)
+            if (parsed != null) SimpleDateFormat("h:mm a", Locale.US).format(parsed).lowercase(Locale.US) else clean
+        } catch (_: Exception) {
+            clean
+        }
+    }
     val normalized = clean
         .replace(" ", "T")
         .replace(Regex("\\.\\d+"), "")
@@ -247,16 +262,37 @@ private fun formatMessageClockLocal(raw: String): String {
         }
         val parsed = parser.parse(normalized)
         if (parsed != null) {
-            SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
+            SimpleDateFormat("h:mm a", Locale.US).apply {
                 timeZone = TimeZone.getDefault()
-            }.format(parsed)
+            }.format(parsed).lowercase(Locale.US)
         } else {
             val tPart = if ("T" in clean) clean.substringAfter("T") else clean
-            if (tPart.length >= 5) tPart.take(5) else ""
+            val hhmm = if (tPart.length >= 5) tPart.take(5) else ""
+            if (hhmm.length == 5 && hhmm[2] == ':') formatMessageClockLocal(hhmm) else hhmm
         }
     } catch (_: Exception) {
         val tPart = if ("T" in clean) clean.substringAfter("T") else clean
-        if (tPart.length >= 5) tPart.take(5) else ""
+        val hhmm = if (tPart.length >= 5) tPart.take(5) else ""
+        if (hhmm.length == 5 && hhmm[2] == ':') {
+            try {
+                val p = SimpleDateFormat("HH:mm", Locale.US).parse(hhmm)
+                if (p != null) SimpleDateFormat("h:mm a", Locale.US).format(p).lowercase(Locale.US) else hhmm
+            } catch (_: Exception) {
+                hhmm
+            }
+        } else hhmm
+    }
+}
+
+private fun splitClockAndMeridiem(formatted: String): Pair<String, String> {
+    val clean = formatted.trim()
+    val lower = clean.lowercase(Locale.US)
+    return when {
+        lower.endsWith(" am") -> clean.dropLast(3).trim() to "am"
+        lower.endsWith(" pm") -> clean.dropLast(3).trim() to "pm"
+        lower.endsWith("am") && clean.length > 2 -> clean.dropLast(2).trim() to "am"
+        lower.endsWith("pm") && clean.length > 2 -> clean.dropLast(2).trim() to "pm"
+        else -> clean to ""
     }
 }
 
@@ -826,7 +862,16 @@ private fun SynloMobileApp(
     }
 
     fun applyPreloadedDashboard(dash: PreloadedDashboard) {
-        user = dash.user
+        val cachedUid = prefs.getString("cached_uid_${dash.user.id}", "").orEmpty()
+        val resolvedUid = dash.user.uid.ifBlank { cachedUid }
+        if (resolvedUid.isNotBlank()) {
+            prefs.edit().putString("cached_uid_${dash.user.id}", resolvedUid).apply()
+        }
+        user = if (dash.user.uid.isBlank() && resolvedUid.isNotBlank()) {
+            dash.user.copy(uid = resolvedUid)
+        } else {
+            dash.user
+        }
         friends = dash.friends
         unseen = dash.unseen
         val myInitId = dash.user.id
@@ -882,14 +927,21 @@ private fun SynloMobileApp(
 
         scope.launch {
             try {
-                val fresh = SynloApi.fetchMessages(target.code)
+                val fresh = SynloApi.fetchMessages(
+                    roomCode = target.code,
+                    token = if (target.isAnon) "" else token,
+                    viewerId = myCurrentId
+                )
                 if (activeChat?.code == target.code) {
                     val optimisticPending = messages.filter {
                         it.senderId == myCurrentId && it.deliveryState == DeliveryState.SENT
                     }
                     val merged = fresh.map { serverMsg ->
                         val existing = messages.find { it.id == serverMsg.id }
-                        if (serverMsg.senderId != myCurrentId || existing?.deliveryState == DeliveryState.SEEN) {
+                        if (serverMsg.senderId != myCurrentId ||
+                            serverMsg.deliveryState == DeliveryState.SEEN ||
+                            existing?.deliveryState == DeliveryState.SEEN
+                        ) {
                             serverMsg.copy(deliveryState = DeliveryState.SEEN)
                         } else {
                             serverMsg
@@ -1027,7 +1079,8 @@ private fun SynloMobileApp(
                     badge = "@${matchedFriend.username}",
                     isAnon = false,
                     isUnseen = false,
-                    senderId = matchedFriend.friendId
+                    senderId = matchedFriend.friendId,
+                    avatarData = matchedFriend.avatarData
                 )
                 matchedUnseen != null -> ActiveChatTarget(
                     code = matchedUnseen.dmRoomCode,
@@ -1035,7 +1088,8 @@ private fun SynloMobileApp(
                     badge = "@${matchedUnseen.username}",
                     isAnon = false,
                     isUnseen = true,
-                    senderId = matchedUnseen.senderId
+                    senderId = matchedUnseen.senderId,
+                    avatarData = matchedUnseen.avatarData
                 )
                 else -> ActiveChatTarget(
                     code = roomCode,
@@ -1097,11 +1151,24 @@ private fun SynloMobileApp(
     }
 
     // Background sync keeps inbox and room caches warm
-    LaunchedEffect(user, token) {
+    LaunchedEffect(user?.id, token) {
         while (user != null && token.isNotBlank()) {
             delay(5500)
             try {
                 val dash = SynloApi.preloadDashboardData(token)
+                val cachedUid = prefs.getString("cached_uid_${dash.user.id}", "").orEmpty()
+                val resolvedUid = dash.user.uid.ifBlank { cachedUid }
+                if (resolvedUid.isNotBlank()) {
+                    prefs.edit().putString("cached_uid_${dash.user.id}", resolvedUid).apply()
+                }
+                val syncedUser = if (dash.user.uid.isBlank() && resolvedUid.isNotBlank()) {
+                    dash.user.copy(uid = resolvedUid)
+                } else {
+                    dash.user
+                }
+                if (syncedUser != user) {
+                    user = syncedUser
+                }
                 friends = dash.friends
                 unseen = dash.unseen
                 dash.roomMessages.forEach { (code, msgs) ->
@@ -1234,7 +1301,10 @@ private fun SynloMobileApp(
                                         .put("content", text)
                                         .put("image_data", imageData)
                                         .put("client_nonce", nonce)
-                                    wsRef?.send(payload.toString())
+                                    val sentOk = wsRef?.send(payload.toString()) ?: false
+                                    if (!sentOk) {
+                                        statusMessage = "Connection interrupted — message queued locally"
+                                    }
                                 },
                                 onStartCall = { isVideo ->
                                     val peerId = activeChat?.senderId.orEmpty()
@@ -1430,7 +1500,8 @@ private fun SynloMobileApp(
                                             badge = "@${f.username}",
                                             isAnon = false,
                                             isUnseen = false,
-                                            senderId = f.friendId
+                                            senderId = f.friendId,
+                                            avatarData = f.avatarData
                                         )
                                     )
                                 },
@@ -1442,7 +1513,8 @@ private fun SynloMobileApp(
                                             badge = "@${u.username}",
                                             isAnon = false,
                                             isUnseen = true,
-                                            senderId = u.senderId
+                                            senderId = u.senderId,
+                                            avatarData = u.avatarData
                                         )
                                     )
                                 },
@@ -1469,10 +1541,13 @@ private fun SynloMobileApp(
                                         }
                                     }
                                 },
-                                onUpdateProfile = { newUsername, newBio, onDone ->
+                                onUpdateProfile = { newUsername, newBio, newAvatarData, onDone ->
                                     scope.launch {
                                         try {
-                                            val updated = SynloApi.updateProfile(token, newUsername, newBio)
+                                            val updated = SynloApi.updateProfile(token, newUsername, newBio, newAvatarData)
+                                            if (updated.uid.isNotBlank()) {
+                                                prefs.edit().putString("cached_uid_${updated.id}", updated.uid).apply()
+                                            }
                                             user = updated
                                             onDone(null)
                                         } catch (e: Exception) {
@@ -1587,6 +1662,43 @@ private fun SynloMobileApp(
                 requestCallStart("__ACCEPT__", "", callManager.isVideoCall)
             }
         )
+    }
+}
+
+@Composable
+private fun SynloAvatar(
+    avatarData: String,
+    seed: String,
+    initial: String,
+    sizeDp: Int,
+    cornerRadiusDp: Int = -1,
+    textSizeSp: Int = 16,
+    modifier: Modifier = Modifier
+) {
+    val shape = if (cornerRadiusDp < 0) CircleShape else RoundedCornerShape(cornerRadiusDp.dp)
+    val bmp = rememberDecodedDataUrlBitmap(avatarData)
+    Box(
+        modifier = modifier
+            .size(sizeDp.dp)
+            .clip(shape)
+            .background(avatarBrushFor(seed)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Avatar",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = initial.ifBlank { "S" },
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = textSizeSp.sp
+            )
+        }
     }
 }
 
@@ -2201,11 +2313,12 @@ private fun InboxScreen(
     onOpenFriend: (FriendItem) -> Unit,
     onOpenUnseen: (UnseenItem) -> Unit,
     onOpenAnon: (String, () -> Unit) -> Unit,
-    onUpdateProfile: (newUsername: String, newBio: String, onDone: (String?) -> Unit) -> Unit,
+    onUpdateProfile: (newUsername: String, newBio: String, newAvatarData: String?, onDone: (String?) -> Unit) -> Unit,
     onDeleteAccount: (() -> Unit) -> Unit,
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var showAnonDialog by remember { mutableStateOf(false) }
@@ -2353,14 +2466,42 @@ private fun InboxScreen(
                     .border(1.dp, LightCatcherBorder, RoundedCornerShape(26.dp))
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier
+                        .padding(20.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     val clipboard = LocalClipboardManager.current
                     var editUsername by remember(user.username) { mutableStateOf(user.username) }
                     var editBio by remember(user.bio) { mutableStateOf(user.bio) }
+                    var editAvatarData by remember(user.id, user.avatarData) { mutableStateOf(user.avatarData) }
+                    var loadingAvatar by remember { mutableStateOf(false) }
                     var savingProfile by remember { mutableStateOf(false) }
                     var profileMsg by remember { mutableStateOf<String?>(null) }
+
+                    val avatarPicker = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.GetContent()
+                    ) { uri ->
+                        if (uri != null) {
+                            loadingAvatar = true
+                            profileMsg = null
+                            scope.launch {
+                                try {
+                                    val encoded = SynloApi.uriToAvatarDataUrl(context, uri)
+                                    if (encoded != null) {
+                                        editAvatarData = encoded
+                                        profileMsg = "Photo ready — tap Save Profile"
+                                    } else {
+                                        profileMsg = "Could not load selected photo"
+                                    }
+                                } catch (_: Exception) {
+                                    profileMsg = "Could not load selected photo"
+                                } finally {
+                                    loadingAvatar = false
+                                }
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2400,6 +2541,71 @@ private fun InboxScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SynloAvatar(
+                                    avatarData = editAvatarData,
+                                    seed = user.username,
+                                    initial = user.displayName.firstOrNull()?.uppercase() ?: "S",
+                                    sizeDp = 58,
+                                    cornerRadiusDp = 18,
+                                    textSizeSp = 22,
+                                    modifier = Modifier.border(1.5.dp, CyanNeon.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Profile Picture",
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Surface(
+                                            color = IndigoCore.copy(alpha = 0.28f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .border(1.dp, IndigoCore.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                                .bouncyClick(enabled = !loadingAvatar && !savingProfile) {
+                                                    avatarPicker.launch("image/*")
+                                                }
+                                        ) {
+                                            Text(
+                                                text = if (loadingAvatar) "Loading..." else if (editAvatarData.isBlank()) "Set Photo" else "Change",
+                                                color = TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                        if (editAvatarData.isNotBlank()) {
+                                            Surface(
+                                                color = DangerRed.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .border(1.dp, DangerSoft.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                                    .bouncyClick(enabled = !loadingAvatar && !savingProfile) {
+                                                        editAvatarData = ""
+                                                        profileMsg = "Photo removed — tap Save Profile"
+                                                    }
+                                            ) {
+                                                Text(
+                                                    text = "Remove",
+                                                    color = DangerSoft,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2456,11 +2662,12 @@ private fun InboxScreen(
                                 )
                             }
                             Button(
-                                enabled = !savingProfile && editUsername.trim().length >= 3,
+                                enabled = !savingProfile && !loadingAvatar && editUsername.trim().length >= 3,
                                 onClick = {
                                     savingProfile = true
                                     profileMsg = null
-                                    onUpdateProfile(editUsername, editBio) { err ->
+                                    val avatarPayload = if (editAvatarData != user.avatarData) editAvatarData else null
+                                    onUpdateProfile(editUsername, editBio, avatarPayload) { err ->
                                         savingProfile = false
                                         profileMsg = err ?: "Profile saved"
                                     }
@@ -2587,8 +2794,22 @@ private fun InboxScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Box {
-                                BrandHexBadge(sizeDp = 44)
+                            Box(
+                                modifier = Modifier.bouncyClick {
+                                    deleteConfirmText = ""
+                                    deleteLocalError = null
+                                    showSettingsDialog = true
+                                }
+                            ) {
+                                SynloAvatar(
+                                    avatarData = user.avatarData,
+                                    seed = user.username,
+                                    initial = user.displayName.firstOrNull()?.uppercase() ?: "S",
+                                    sizeDp = 46,
+                                    cornerRadiusDp = 15,
+                                    textSizeSp = 18,
+                                    modifier = Modifier.border(1.dp, LightCatcherBorder, RoundedCornerShape(15.dp))
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(11.dp)
@@ -2624,25 +2845,23 @@ private fun InboxScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (user.uid.isNotBlank()) {
-                                Surface(
-                                    color = VioletGlow.copy(alpha = 0.26f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.bouncyClick {
-                                        copyToClipboard(context, "Synlo UID", user.uid)
-                                        onToast("Copied UID: ${user.uid}")
-                                    }
-                                ) {
-                                    Text(
-                                        text = "UID ${user.uid}",
-                                        color = TextPrimary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        maxLines = 1
-                                    )
+                            Surface(
+                                color = VioletGlow.copy(alpha = 0.26f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.bouncyClick(enabled = user.uid.isNotBlank()) {
+                                    copyToClipboard(context, "Synlo UID", user.uid)
+                                    onToast("Copied UID: ${user.uid}")
                                 }
+                            ) {
+                                Text(
+                                    text = "UID ${user.uid.ifBlank { "..." }}",
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1
+                                )
                             }
                             Surface(
                                 color = CyanNeon.copy(alpha = 0.16f),
@@ -2758,21 +2977,15 @@ private fun InboxScreen(
                                     .width(64.dp)
                                     .bouncyClick { onOpenFriend(f) }
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                        .background(avatarBrushFor(f.username))
-                                        .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = f.displayName.firstOrNull()?.uppercase() ?: "S",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 19.sp
-                                    )
-                                }
+                                SynloAvatar(
+                                    avatarData = f.avatarData,
+                                    seed = f.username,
+                                    initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                    sizeDp = 54,
+                                    cornerRadiusDp = -1,
+                                    textSizeSp = 19,
+                                    modifier = Modifier.border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                )
                                 Spacer(Modifier.height(5.dp))
                                 Text(
                                     text = f.displayName.substringBefore(" "),
@@ -2830,20 +3043,14 @@ private fun InboxScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(avatarBrushFor(req.username)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = req.displayName.firstOrNull()?.uppercase() ?: "?",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
-                                )
-                            }
+                            SynloAvatar(
+                                avatarData = req.avatarData,
+                                seed = req.username,
+                                initial = req.displayName.firstOrNull()?.uppercase() ?: "?",
+                                sizeDp = 42,
+                                cornerRadiusDp = 14,
+                                textSizeSp = 16
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Text(
@@ -2989,20 +3196,14 @@ private fun InboxScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .background(avatarBrushFor(f.username)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = f.displayName.firstOrNull()?.uppercase() ?: "S",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 17.sp
-                                )
-                            }
+                            SynloAvatar(
+                                avatarData = f.avatarData,
+                                seed = f.username,
+                                initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                sizeDp = 44,
+                                cornerRadiusDp = 15,
+                                textSizeSp = 17
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
@@ -3495,20 +3696,14 @@ private fun ChatScreen(
                         }
                     }
                     Spacer(Modifier.width(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(avatarBrushFor(target.badge)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = target.title.firstOrNull()?.uppercase() ?: "S",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                    }
+                    SynloAvatar(
+                        avatarData = target.avatarData,
+                        seed = target.badge,
+                        initial = target.title.firstOrNull()?.uppercase() ?: "S",
+                        sizeDp = 38,
+                        cornerRadiusDp = 13,
+                        textSizeSp = 15
+                    )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -3690,20 +3885,14 @@ private fun ChatScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         if (!isSent) {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(avatarBrushFor(m.senderName)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = m.senderName.firstOrNull()?.uppercase() ?: "?",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            SynloAvatar(
+                                avatarData = if (!target.isAnon) target.avatarData else "",
+                                seed = m.senderName,
+                                initial = m.senderName.firstOrNull()?.uppercase() ?: "?",
+                                sizeDp = 28,
+                                cornerRadiusDp = -1,
+                                textSizeSp = 11
+                            )
                             Spacer(Modifier.width(8.dp))
                         }
                         Box(
@@ -3783,6 +3972,7 @@ private fun ChatScreen(
                                     }
                                 }
                                 if (timeLabel.isNotEmpty() || isSent) {
+                                    val (clockText, meridiemText) = splitClockAndMeridiem(timeLabel)
                                     Row(
                                         modifier = Modifier
                                             .align(Alignment.End)
@@ -3790,10 +3980,24 @@ private fun ChatScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        if (timeLabel.isNotEmpty()) {
+                                        if (clockText.isNotEmpty()) {
                                             Text(
-                                                text = timeLabel,
-                                                color = Color.White.copy(alpha = 0.65f),
+                                                text = buildAnnotatedString {
+                                                    append(clockText)
+                                                    if (meridiemText.isNotEmpty()) {
+                                                        append(" ")
+                                                        withStyle(
+                                                            SpanStyle(
+                                                                fontSize = 8.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = Color.White.copy(alpha = 0.58f)
+                                                            )
+                                                        ) {
+                                                            append(meridiemText)
+                                                        }
+                                                    }
+                                                },
+                                                color = Color.White.copy(alpha = 0.68f),
                                                 fontSize = 10.sp
                                             )
                                         }
@@ -4123,20 +4327,14 @@ private fun CallsHubScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(avatarBrushFor(f.username)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = f.displayName.firstOrNull()?.uppercase() ?: "S",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
-                                )
-                            }
+                            SynloAvatar(
+                                avatarData = f.avatarData,
+                                seed = f.username,
+                                initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                sizeDp = 42,
+                                cornerRadiusDp = 14,
+                                textSizeSp = 16
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -4218,20 +4416,15 @@ private fun CallsHubScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(avatarBrushFor(log.peerName)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = log.peerName.firstOrNull()?.uppercase() ?: "S",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
-                            }
+                            val logAvatar = friends.find { it.friendId == log.peerId }?.avatarData.orEmpty()
+                            SynloAvatar(
+                                avatarData = logAvatar,
+                                seed = log.peerName,
+                                initial = log.peerName.firstOrNull()?.uppercase() ?: "S",
+                                sizeDp = 38,
+                                cornerRadiusDp = 12,
+                                textSizeSp = 15
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
