@@ -94,6 +94,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -549,52 +550,38 @@ private fun synloFieldColors() = OutlinedTextFieldDefaults.colors(
 @Composable
 private fun NebulaBackground() {
     val palette = SynloTheme.colors
-    val infinite = rememberInfiniteTransition(label = "nebula")
-    val drift by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(9500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "nebulaDrift"
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val glowAlpha1 = if (palette.isDark) 0.24f else 0.14f
+                val glowAlpha2 = if (palette.isDark) 0.16f else 0.10f
+                val c1 = Offset(size.width * 0.22f, size.height * 0.12f)
+                val r1 = size.width * 0.85f
+                val brush1 = Brush.radialGradient(
+                    colors = listOf(palette.accentPrimary.copy(alpha = glowAlpha1), Color.Transparent),
+                    center = c1,
+                    radius = r1
+                )
+                val c2 = Offset(size.width * 0.82f, size.height * 0.78f)
+                val r2 = size.width * 0.90f
+                val brush2 = Brush.radialGradient(
+                    colors = listOf(palette.accentTertiary.copy(alpha = glowAlpha2), Color.Transparent),
+                    center = c2,
+                    radius = r2
+                )
+                val arcColor1 = (if (palette.isDark) Color.White else palette.accentPrimary).copy(alpha = 0.045f)
+                val arcColor2 = palette.accentTertiary.copy(alpha = 0.05f)
+                val arcStroke = Stroke(width = 1.dp.toPx())
+                onDrawBehind {
+                    drawRect(color = palette.bgVoid)
+                    drawCircle(brush = brush1, radius = r1, center = c1)
+                    drawCircle(brush = brush2, radius = r2, center = c2)
+                    drawCircle(color = arcColor1, radius = size.width * 0.62f, center = Offset(size.width * 0.92f, size.height * 0.16f), style = arcStroke)
+                    drawCircle(color = arcColor2, radius = size.width * 0.78f, center = Offset(size.width * 0.10f, size.height * 0.88f), style = arcStroke)
+                }
+            }
     )
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        drawRect(color = palette.bgVoid)
-        val glowAlpha1 = if (palette.isDark) 0.24f else 0.14f
-        val glowAlpha2 = if (palette.isDark) 0.16f else 0.10f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette.accentPrimary.copy(alpha = glowAlpha1), Color.Transparent),
-                center = Offset(size.width * (0.18f + drift * 0.12f), size.height * 0.12f),
-                radius = size.width * 0.85f
-            ),
-            radius = size.width * 0.85f,
-            center = Offset(size.width * (0.18f + drift * 0.12f), size.height * 0.12f)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette.accentTertiary.copy(alpha = glowAlpha2), Color.Transparent),
-                center = Offset(size.width * (0.86f - drift * 0.14f), size.height * 0.78f),
-                radius = size.width * 0.9f
-            ),
-            radius = size.width * 0.9f,
-            center = Offset(size.width * (0.86f - drift * 0.14f), size.height * 0.78f)
-        )
-        val arcColor = (if (palette.isDark) Color.White else palette.accentPrimary).copy(alpha = 0.045f)
-        drawCircle(
-            color = arcColor,
-            radius = size.width * 0.62f,
-            center = Offset(size.width * 0.92f, size.height * 0.16f),
-            style = Stroke(width = 1.dp.toPx())
-        )
-        drawCircle(
-            color = palette.accentTertiary.copy(alpha = 0.05f),
-            radius = size.width * 0.78f,
-            center = Offset(size.width * 0.10f, size.height * 0.88f),
-            style = Stroke(width = 1.dp.toPx())
-        )
-    }
 }
 
 @Composable
@@ -954,6 +941,8 @@ private fun SynloMobileApp(
         SynloNotificationService.stop(context)
         prefs.edit()
             .remove("token")
+            .remove("cached_user_json")
+            .remove("cached_friends_json")
             .remove("read_rooms_json")
             .remove("read_msg_ids_json")
             .remove("seen_push_keys")
@@ -1014,12 +1003,42 @@ private fun SynloMobileApp(
         if (dash.user.id.isNotBlank() && token.isNotBlank()) {
             ed.putString("notif_user_id", dash.user.id).putString("notif_token", token)
         }
-        ed.apply()
-        user = if (dash.user.uid.isBlank() && resolvedUid.isNotBlank()) {
+        val effectiveUser = if (dash.user.uid.isBlank() && resolvedUid.isNotBlank()) {
             dash.user.copy(uid = resolvedUid)
         } else {
             dash.user
         }
+        runCatching {
+            ed.putString(
+                "cached_user_json",
+                JSONObject()
+                    .put("id", effectiveUser.id)
+                    .put("username", effectiveUser.username)
+                    .put("displayName", effectiveUser.displayName)
+                    .put("uid", effectiveUser.uid)
+                    .put("bio", effectiveUser.bio)
+                    .put("avatarData", effectiveUser.avatarData)
+                    .put("publicKey", effectiveUser.publicKey)
+                    .toString()
+            )
+            val fArr = org.json.JSONArray()
+            dash.friends.forEach { fr ->
+                fArr.put(
+                    JSONObject()
+                        .put("friendId", fr.friendId)
+                        .put("username", fr.username)
+                        .put("displayName", fr.displayName)
+                        .put("dmRoomCode", fr.dmRoomCode)
+                        .put("uid", fr.uid)
+                        .put("bio", fr.bio)
+                        .put("avatarData", fr.avatarData)
+                        .put("publicKey", fr.publicKey)
+                )
+            }
+            ed.putString("cached_friends_json", fArr.toString())
+        }
+        ed.apply()
+        user = effectiveUser
         friends = dash.friends
         unseen = dash.unseen
         val myInitId = dash.user.id
@@ -1098,7 +1117,8 @@ private fun SynloMobileApp(
                 val fresh = SynloApi.fetchMessages(
                     roomCode = target.code,
                     token = if (target.isAnon) "" else token,
-                    viewerId = myCurrentId
+                    viewerId = myCurrentId,
+                    limit = 150
                 )
                 repository.syncRoomMessagesFromServer(
                     roomCode = target.code,
@@ -1380,82 +1400,102 @@ private fun SynloMobileApp(
         }.toTypedArray()
         permissionLauncher.launch(neededPermissions)
 
-        bootText = "Waking up Synlo core..."
-        bootProgress = 0.30f
-        for (attempt in 1..25) {
-            try {
-                SynloApi.checkHealth()
-                bootText = "Preloading chats & rooms..."
-                bootProgress = 0.72f
-                break
-            } catch (_: Exception) {
-                bootProgress = (0.30f + attempt * 0.02f).coerceAtMost(0.65f)
-                bootText = if (attempt > 2) "Connecting to cloud..." else "Waking up Synlo core..."
-                delay(800)
-            }
-        }
         if (token.isNotBlank()) {
-            try {
-                bootText = "Preloading chats & rooms..."
-                bootProgress = 0.85f
-                val dash = SynloApi.preloadDashboardData(token)
-                applyPreloadedDashboard(dash)
-                bootProgress = 1.0f
-                delay(90)
-            } catch (_: Exception) {
-                token = ""
-                        SynloNotificationService.stop(context)
-                prefs.edit().remove("token").apply()
-            }
-        } else {
-            bootProgress = 1.0f
-        }
-        booting = false
-    }
-
-    // Background sync keeps inbox and room caches warm
-    LaunchedEffect(user?.id, token) {
-        while (user != null && token.isNotBlank()) {
-            delay(5500)
-            try {
-                val dash = SynloApi.preloadDashboardData(token)
-                val cachedUid = prefs.getString("cached_uid_${dash.user.id}", "").orEmpty()
-                val resolvedUid = dash.user.uid.ifBlank { cachedUid }
-                if (resolvedUid.isNotBlank()) {
-                    prefs.edit().putString("cached_uid_${dash.user.id}", resolvedUid).apply()
-                }
-                val syncedUser = if (dash.user.uid.isBlank() && resolvedUid.isNotBlank()) {
-                    dash.user.copy(uid = resolvedUid)
-                } else {
-                    dash.user
-                }
-                if (syncedUser != user) {
-                    user = syncedUser
-                }
-                friends = dash.friends
-                unseen = dash.unseen
-                repository.syncDashboardToRoom(
-                    dash = dash,
-                    activeRoomCode = activeChat?.code,
-                    readRooms = locallyReadRooms.toMap(),
-                    lastReadMsgIds = lastReadMsgIds.toMap()
+            val cachedUserObj = runCatching {
+                val rawU = prefs.getString("cached_user_json", "").orEmpty()
+                if (rawU.isBlank()) null else JSONObject(rawU)
+            }.getOrNull()
+            if (cachedUserObj != null && cachedUserObj.optString("id", "").isNotBlank()) {
+                user = UserProfile(
+                    id = cachedUserObj.optString("id", ""),
+                    username = cachedUserObj.optString("username", ""),
+                    displayName = cachedUserObj.optString("displayName", ""),
+                    uid = cachedUserObj.optString("uid", ""),
+                    bio = cachedUserObj.optString("bio", ""),
+                    avatarData = cachedUserObj.optString("avatarData", ""),
+                    publicKey = cachedUserObj.optString("publicKey", "")
                 )
-                dash.roomMessages.forEach { (code, msgs) ->
-                    if (activeChat?.code != code) {
-                        val myDashId = user?.id.orEmpty()
-                        val savedLastId = lastReadMsgIds[code]
-                        val lastIdx = if (!savedLastId.isNullOrBlank()) msgs.indexOfLast { it.id == savedLastId } else -1
-                        preloadedChats[code] = when {
-                            lastIdx >= 0 -> msgs.mapIndexed { idx, m ->
-                                if (idx <= lastIdx && m.senderId != myDashId) m.copy(deliveryState = DeliveryState.SEEN) else m
+                runCatching {
+                    val rawF = prefs.getString("cached_friends_json", "[]").orEmpty()
+                    val arr = org.json.JSONArray(rawF)
+                    friends = List(arr.length()) { idx ->
+                        val o = arr.getJSONObject(idx)
+                        FriendItem(
+                            friendId = o.optString("friendId", ""),
+                            username = o.optString("username", ""),
+                            displayName = o.optString("displayName", ""),
+                            dmRoomCode = o.optString("dmRoomCode", ""),
+                            uid = o.optString("uid", ""),
+                            bio = o.optString("bio", ""),
+                            avatarData = o.optString("avatarData", ""),
+                            publicKey = o.optString("publicKey", "")
+                        )
+                    }
+                }
+                bootText = "Opening workspace..."
+                bootProgress = 1.0f
+                delay(180)
+                booting = false
+                scope.launch {
+                    for (attempt in 1..15) {
+                        try {
+                            val dash = SynloApi.preloadDashboardData(token)
+                            applyPreloadedDashboard(dash)
+                            break
+                        } catch (e: Exception) {
+                            val msg = e.message.orEmpty()
+                            if (msg.contains("log in", ignoreCase = true) || msg.contains("401")) {
+                                clearSessionLocalState("expired")
+                                break
                             }
-                            locallyReadRooms.containsKey(code) -> msgs.map { m ->
-                                if (m.senderId != myDashId) m.copy(deliveryState = DeliveryState.SEEN) else m
-                            }
-                            else -> msgs
+                            delay(1500)
                         }
                     }
                 }
+            } else {
+                bootText = "Waking up Synlo core..."
+                bootProgress = 0.30f
+                for (attempt in 1..25) {
+                    try {
+                        SynloApi.checkHealth()
+                        bootText = "Preloading chats & rooms..."
+                        bootProgress = 0.72f
+                        break
+                    } catch (_: Exception) {
+                        bootProgress = (0.30f + attempt * 0.02f).coerceAtMost(0.65f)
+                        bootText = if (attempt > 2) "Connecting to cloud..." else "Waking up Synlo core..."
+                        delay(800)
+                    }
+                }
+                try {
+                    bootText = "Preloading chats & rooms..."
+                    bootProgress = 0.85f
+                    val dash = SynloApi.preloadDashboardData(token)
+                    applyPreloadedDashboard(dash)
+                    bootProgress = 1.0f
+                    delay(90)
+                } catch (_: Exception) {
+                    token = ""
+                    SynloNotificationService.stop(context)
+                    prefs.edit().remove("token").apply()
+                }
+                booting = false
+            }
+        } else {
+            bootProgress = 1.0f
+            delay(160)
+            booting = false
+        }
+    }
+
+    // Background sync keeps inbox and room caches warm (paused during active WS chats or calls)
+    LaunchedEffect(user?.id, token) {
+        while (user != null && token.isNotBlank()) {
+            delay(12_000)
+            if (activeChat != null || callManager.phase != CallPhase.IDLE) continue
+            try {
+                val dash = SynloApi.preloadDashboardData(token)
+                applyPreloadedDashboard(dash)
             } catch (_: Exception) {
             }
         }
@@ -1592,63 +1632,13 @@ private fun SynloMobileApp(
                                     messages = updated
                                     preloadedChats[currentTarget.code] = updated
                                     scope.launch {
-                                        var wireContent = text
-                                        var wireImage = imageData
-                                        var wireAudio = audioData
-                                        var wireAudioDur = audioDurationMs
-                                        var wireAudioWave = audioWaveform
-                                        var wireReplyId = repId
-                                        var wireReplySender = repSender
-                                        var wireReplyPreview = repPreview
-                                        var cipherForRoom = ""
-                                        if (!currentTarget.isAnon && !currentTarget.senderId.isNullOrBlank()) {
-                                            val peerId = currentTarget.senderId
-                                            var peerKey = friends.find { it.friendId == peerId }?.publicKey.orEmpty()
-                                            if (peerKey.isBlank()) {
-                                                peerKey = repository.getConversationByPeerId(peerId)?.peerPublicKey.orEmpty()
-                                            }
-                                            if (peerKey.isBlank() && token.isNotBlank()) {
-                                                peerKey = SynloApi.fetchPeerPublicKey(token, peerId)
-                                                if (peerKey.isNotBlank()) {
-                                                    repository.updatePeerPublicKey(peerId, peerKey)
-                                                }
-                                            }
-                                            if (peerKey.isNotBlank()) {
-                                                val encrypted = withContext(Dispatchers.Default) {
-                                                    SynloCrypto.encryptForPeerAndSelf(
-                                                        context = context,
-                                                        myUserId = myId,
-                                                        peerPublicKeyEncoded = peerKey,
-                                                        plaintext = text,
-                                                        imageData = imageData,
-                                                        audioData = audioData,
-                                                        audioDurationMs = audioDurationMs,
-                                                        audioWaveform = audioWaveform,
-                                                        replyToId = repId,
-                                                        replyToSender = repSender,
-                                                        replyToPreview = repPreview
-                                                    )
-                                                }
-                                                if (!encrypted.isNullOrBlank()) {
-                                                    wireContent = encrypted
-                                                    wireImage = ""
-                                                    wireAudio = ""
-                                                    wireAudioDur = 0L
-                                                    wireAudioWave = ""
-                                                    wireReplyId = ""
-                                                    wireReplySender = ""
-                                                    wireReplyPreview = ""
-                                                    cipherForRoom = encrypted
-                                                }
-                                            }
-                                        }
                                         repository.insertOptimisticOutgoing(
                                             id = optimisticMsg.id,
                                             roomCode = currentTarget.code,
                                             senderId = myId,
                                             senderName = myName,
                                             content = text,
-                                            ciphertext = cipherForRoom,
+                                            ciphertext = "",
                                             imageData = imageData,
                                             createdAt = clockNow,
                                             nonce = nonce,
@@ -1660,24 +1650,21 @@ private fun SynloMobileApp(
                                             audioWaveform = audioWaveform
                                         )
 
-                                        // 2. Transmit encrypted envelope (or fallback) over WebSocket
                                         val payload = JSONObject()
                                             .put("type", "message")
-                                            .put("content", wireContent)
-                                            .put("image_data", wireImage)
+                                            .put("content", text)
+                                            .put("image_data", imageData)
                                             .put("client_nonce", nonce)
                                         if (audioData.isNotBlank()) {
                                             payload.put("msg_kind", "voice")
-                                            if (wireAudio.isNotBlank()) {
-                                                payload.put("audio_data", wireAudio)
-                                                payload.put("audio_duration_ms", wireAudioDur)
-                                                payload.put("audio_waveform", wireAudioWave)
-                                            }
+                                            payload.put("audio_data", audioData)
+                                            payload.put("audio_duration_ms", audioDurationMs)
+                                            payload.put("audio_waveform", audioWaveform)
                                         }
-                                        if (wireReplyId.isNotBlank()) {
-                                            payload.put("reply_to_id", wireReplyId)
-                                            payload.put("reply_to_sender", wireReplySender)
-                                            payload.put("reply_to_preview", wireReplyPreview)
+                                        if (repId.isNotBlank()) {
+                                            payload.put("reply_to_id", repId)
+                                            payload.put("reply_to_sender", repSender)
+                                            payload.put("reply_to_preview", repPreview)
                                         }
                                         val sentOk = wsRef?.send(payload.toString()) ?: false
                                         if (!sentOk) {
@@ -3670,6 +3657,32 @@ private fun InboxScreen(
         }
     }
 
+    val convByRoom = remember(roomConversations) {
+        roomConversations.associateBy { it.roomCode }
+    }
+    val unreadCountByRoom = remember(filteredFriends, convByRoom, preloadedChats.size, user.id) {
+        filteredFriends.associate { friend ->
+            val conv = convByRoom[friend.dmRoomCode]
+            val count = conv?.unreadCount ?: run {
+                val msgs = preloadedChats[friend.dmRoomCode].orEmpty()
+                msgs.count { m ->
+                    m.senderId != user.id && !m.deletedForAll && m.deliveryState != DeliveryState.SEEN
+                }
+            }
+            friend.dmRoomCode to count
+        }
+    }
+    val unreadChatsTotal = remember(unreadCountByRoom) {
+        unreadCountByRoom.values.count { it > 0 }
+    }
+    val sortedFriends = remember(filteredFriends, unreadCountByRoom, convByRoom, preloadedChats.size) {
+        filteredFriends.sortedWith(
+            compareByDescending<FriendItem> { (unreadCountByRoom[it.dmRoomCode] ?: 0) > 0 }
+                .thenByDescending { convByRoom[it.dmRoomCode]?.lastTimestamp ?: 0L }
+                .thenByDescending { preloadedChats[it.dmRoomCode]?.lastOrNull()?.createdAt.orEmpty() }
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -4041,24 +4054,6 @@ private fun InboxScreen(
                 }
             }
 
-            val convByRoom = roomConversations.associateBy { it.roomCode }
-            val unreadCountByRoom = filteredFriends.associate { friend ->
-                val conv = convByRoom[friend.dmRoomCode]
-                val count = conv?.unreadCount ?: run {
-                    val msgs = preloadedChats[friend.dmRoomCode].orEmpty()
-                    msgs.count { m ->
-                        m.senderId != user.id && !m.deletedForAll && m.deliveryState != DeliveryState.SEEN
-                    }
-                }
-                friend.dmRoomCode to count
-            }
-            val unreadChatsTotal = unreadCountByRoom.values.count { it > 0 }
-            val sortedFriends = filteredFriends.sortedWith(
-                compareByDescending<FriendItem> { (unreadCountByRoom[it.dmRoomCode] ?: 0) > 0 }
-                    .thenByDescending { convByRoom[it.dmRoomCode]?.lastTimestamp ?: 0L }
-                    .thenByDescending { preloadedChats[it.dmRoomCode]?.lastOrNull()?.createdAt.orEmpty() }
-            )
-
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -4129,14 +4124,16 @@ private fun InboxScreen(
                     val hasUnread = unreadMsgsCount > 0
                     val conv = convByRoom[f.dmRoomCode]
                     val lastCachedMsg = preloadedChats[f.dmRoomCode]?.lastOrNull()
-                    val previewSubtitle = when {
+                    val rawPreviewSubtitle = when {
                         conv != null && conv.lastMessage.isNotBlank() -> conv.lastMessage
                         lastCachedMsg == null -> "@${f.username}"
                         lastCachedMsg.deletedForAll -> "This message was deleted"
+                        lastCachedMsg.audioData.isNotBlank() -> "Voice message"
                         lastCachedMsg.content.isNotBlank() -> lastCachedMsg.content
                         lastCachedMsg.imageData.isNotBlank() -> "Photo"
                         else -> "@${f.username}"
                     }
+                    val previewSubtitle = if (rawPreviewSubtitle.startsWith("synlo_e2ee:v1:")) "New message" else rawPreviewSubtitle
                     val lastSenderId = conv?.lastMessageSenderId?.ifBlank { lastCachedMsg?.senderId.orEmpty() }
                         ?: lastCachedMsg?.senderId.orEmpty()
                     val lastTickState = when {
@@ -5796,7 +5793,8 @@ private val synloBitmapCache = object : LruCache<String, android.graphics.Bitmap
 @Composable
 private fun rememberDecodedDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
     val key = remember(dataUrl) {
-        if (dataUrl.isBlank()) "" else "${dataUrl.length}_${dataUrl.hashCode()}"
+        if (dataUrl.isBlank()) ""
+        else "${dataUrl.length}_${dataUrl.take(40).hashCode()}_${dataUrl.takeLast(24).hashCode()}"
     }
     val cached = if (key.isNotEmpty()) synloBitmapCache.get(key) else null
     val state = produceState(initialValue = cached, key1 = key) {

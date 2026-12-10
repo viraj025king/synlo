@@ -234,7 +234,7 @@ object SynloApi {
         val preloadedPairs = roomCodes.map { code ->
             async(Dispatchers.IO) {
                 val msgs = try {
-                    fetchMessages(code, token = token, viewerId = user.id)
+                    fetchMessages(code, token = token, viewerId = user.id, limit = 35)
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -425,15 +425,15 @@ object SynloApi {
     suspend fun fetchMessages(
         roomCode: String,
         token: String = "",
-        viewerId: String = ""
+        viewerId: String = "",
+        limit: Int = 200
     ): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val encodedViewer = java.net.URLEncoder.encode(viewerId, "UTF-8")
-        val url = if (viewerId.isNotBlank()) {
-            "$BASE_URL/api/chats/$roomCode/messages?viewer_id=$encodedViewer"
-        } else {
-            "$BASE_URL/api/chats/$roomCode/messages"
+        val urlBuilder = StringBuilder("$BASE_URL/api/chats/$roomCode/messages?limit=$limit")
+        if (viewerId.isNotBlank()) {
+            val encodedViewer = java.net.URLEncoder.encode(viewerId, "UTF-8")
+            urlBuilder.append("&viewer_id=").append(encodedViewer)
         }
-        val builder = Request.Builder().url(url).get()
+        val builder = Request.Builder().url(urlBuilder.toString()).get()
         if (token.isNotBlank()) {
             builder.addHeader("Authorization", "Bearer $token")
         }
@@ -587,12 +587,14 @@ object SynloApi {
         if (arr == null) return emptyList()
         return List(arr.length()) { idx ->
             val item = arr.getJSONObject(idx)
+            val rawLast = item.optString("last_message", "Sent you a message")
+            val cleanLast = if (rawLast.startsWith("synlo_e2ee:v1:")) "New message" else rawLast
             UnseenItem(
                 senderId = item.getString("sender_id"),
                 username = item.getString("username"),
                 displayName = item.getString("display_name"),
                 dmRoomCode = item.getString("dm_room_code"),
-                preview = item.optString("last_message", "Sent you a message"),
+                preview = cleanLast,
                 updatedAt = item.optString("updated_at", ""),
                 uid = item.optString("uid", ""),
                 avatarData = item.optString("avatar_data", ""),

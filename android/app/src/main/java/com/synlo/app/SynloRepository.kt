@@ -70,8 +70,21 @@ class SynloRepository private constructor(private val appContext: Context) {
                 replyToPreview = dec.replyToPreview.ifBlank { msg.replyToPreview }
             ) to msg.content
         } else {
-            msg.copy(content = "Encrypted message (unable to decrypt on this device)") to msg.content
+            msg.copy(content = "Message from earlier session") to msg.content
         }
+    }
+
+    private fun isSameMessageSemantic(a: MessageEntity?, b: MessageEntity): Boolean {
+        if (a == null) return false
+        return a.content == b.content &&
+            a.imageData == b.imageData &&
+            a.status == b.status &&
+            a.reactionsJson == b.reactionsJson &&
+            a.deletedForAll == b.deletedForAll &&
+            a.audioData == b.audioData &&
+            a.audioDurationMs == b.audioDurationMs &&
+            a.replyToId == b.replyToId &&
+            a.replyToPreview == b.replyToPreview
     }
 
     suspend fun syncDashboardToRoom(
@@ -109,8 +122,9 @@ class SynloRepository private constructor(private val appContext: Context) {
                         ciphertext = rawCipher
                     )
                 }
-                if (normalized.isNotEmpty()) {
-                    messageDao.upsertAll(normalized)
+                val changedMsgs = normalized.filter { !isSameMessageSemantic(existingById[it.id], it) }
+                if (changedMsgs.isNotEmpty()) {
+                    messageDao.upsertAll(changedMsgs)
                 }
                 normalized
             } else {
@@ -124,26 +138,27 @@ class SynloRepository private constructor(private val appContext: Context) {
                 msgs.count { it.senderId != myId && !it.deletedForAll && it.status != "READ" }
             }
 
-            entities.add(
-                ConversationEntity(
-                    roomCode = f.dmRoomCode,
-                    peerId = f.friendId,
-                    peerUsername = f.username,
-                    peerDisplayName = f.displayName,
-                    peerUid = f.uid,
-                    peerBio = f.bio,
-                    peerAvatarData = f.avatarData,
-                    lastMessage = previewForEntity(lastMsg, f.username),
-                    lastMessageSenderId = lastMsg?.senderId.orEmpty(),
-                    lastMessageState = lastMsg?.status ?: "DELIVERED",
-                    lastTimestamp = lastMsg?.timestamp ?: existingConv?.lastTimestamp ?: 0L,
-                    lastCreatedAtIso = lastMsg?.createdAt ?: existingConv?.lastCreatedAtIso.orEmpty(),
-                    unreadCount = unreadCount,
-                    isAnon = false,
-                    isUnseen = false,
-                    peerPublicKey = f.publicKey.ifBlank { existingConv?.peerPublicKey.orEmpty() }
-                )
+            val newConv = ConversationEntity(
+                roomCode = f.dmRoomCode,
+                peerId = f.friendId,
+                peerUsername = f.username,
+                peerDisplayName = f.displayName,
+                peerUid = f.uid,
+                peerBio = f.bio,
+                peerAvatarData = f.avatarData,
+                lastMessage = previewForEntity(lastMsg, f.username),
+                lastMessageSenderId = lastMsg?.senderId.orEmpty(),
+                lastMessageState = lastMsg?.status ?: "DELIVERED",
+                lastTimestamp = lastMsg?.timestamp ?: existingConv?.lastTimestamp ?: 0L,
+                lastCreatedAtIso = lastMsg?.createdAt ?: existingConv?.lastCreatedAtIso.orEmpty(),
+                unreadCount = unreadCount,
+                isAnon = false,
+                isUnseen = false,
+                peerPublicKey = f.publicKey.ifBlank { existingConv?.peerPublicKey.orEmpty() }
             )
+            if (newConv != existingConv) {
+                entities.add(newConv)
+            }
         }
 
         if (entities.isNotEmpty()) {
@@ -172,23 +187,25 @@ class SynloRepository private constructor(private val appContext: Context) {
             val (decMsg, rawCipher) = decryptMessagePair(myId, serverMsg)
             decMsg.toEntity(indexHint = idx.toLong(), statusOverride = finalStatus, ciphertext = rawCipher)
         }
-        if (entities.isNotEmpty()) {
-            messageDao.upsertAll(entities)
+        val changedEntities = entities.filter { !isSameMessageSemantic(existingList[it.id], it) }
+        if (changedEntities.isNotEmpty()) {
+            messageDao.upsertAll(changedEntities)
         }
         val last = entities.lastOrNull() ?: messageDao.getLatestMessage(roomCode)
         val conv = conversationDao.getByRoomCode(roomCode)
         if (conv != null && last != null) {
             val unread = if (isActiveRoom) 0 else entities.count { it.senderId != myId && !it.deletedForAll && it.status != "READ" }
-            conversationDao.upsert(
-                conv.copy(
-                    lastMessage = previewForEntity(last, conv.peerUsername),
-                    lastMessageSenderId = last.senderId,
-                    lastMessageState = last.status,
-                    lastTimestamp = last.timestamp,
-                    lastCreatedAtIso = last.createdAt,
-                    unreadCount = unread
-                )
+            val updatedConv = conv.copy(
+                lastMessage = previewForEntity(last, conv.peerUsername),
+                lastMessageSenderId = last.senderId,
+                lastMessageState = last.status,
+                lastTimestamp = last.timestamp,
+                lastCreatedAtIso = last.createdAt,
+                unreadCount = unread
             )
+            if (updatedConv != conv) {
+                conversationDao.upsert(updatedConv)
+            }
         }
     }
 

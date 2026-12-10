@@ -397,7 +397,7 @@ class DeleteMessageRequest(BaseModel):
 
 
 @app.get("/api/chats/{room_code}/messages")
-def chat_history(room_code: str, authorization: str = Header(default=""), viewer_id: str = ""):
+def chat_history(room_code: str, authorization: str = Header(default=""), viewer_id: str = "", limit: int = 200):
     code = room_code.strip().upper()
     resolved_viewer = (viewer_id or "").strip()
     if authorization.startswith("Bearer "):
@@ -405,7 +405,10 @@ def chat_history(room_code: str, authorization: str = Header(default=""), viewer
         u = db.get_user_by_token(tok)
         if u:
             resolved_viewer = u["id"]
-    return {"messages": db.get_messages(code, viewer_id=resolved_viewer)}
+    if code.startswith("DM-") and not db.can_access_room(resolved_viewer, code):
+        raise HTTPException(status_code=403, detail="Access denied")
+    safe_limit = max(1, min(int(limit or 200), 300))
+    return {"messages": db.get_messages(code, limit=safe_limit, viewer_id=resolved_viewer)}
 
 
 @app.post("/api/messages/{message_id}/delete")
@@ -519,6 +522,10 @@ async def ws_chat(websocket: WebSocket, room_code: str):
     token = websocket.query_params.get("token", "")
     user = db.get_user_by_token(token)
 
+    if code.startswith("DM-") and (not user or not db.can_access_room(user["id"], code)):
+        await websocket.close(code=4003)
+        return
+
     if user:
         client_id = user["id"]
         sender_name = user["username"]
@@ -607,7 +614,7 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                     if msg_kind == "voice" or audio_data:
                         preview_text = "Voice message"
                     elif content.startswith("synlo_e2ee:v1:"):
-                        preview_text = "Encrypted message"
+                        preview_text = "New message"
                     else:
                         preview_text = content if content else "Sent a photo"
                     for rec_id in db.get_dm_recipient_ids(client_id, code):

@@ -1510,3 +1510,29 @@ def get_dm_recipient_ids(sender_id: str, dm_room_code: str) -> list[str]:
             allowed.append(rec_id)
     conn.close()
     return allowed
+
+
+def can_access_room(user_id: str, room_code: str) -> bool:
+    code_u = (room_code or "").strip().upper()
+    if not code_u.startswith("DM-"):
+        return True
+    uid = (user_id or "").strip()
+    if not uid:
+        return False
+    conn = _DB()
+    try:
+        conn.execute(
+            "SELECT 1 FROM friends WHERE dm_room_code = ? AND (user_id = ? OR friend_user_id = ?) LIMIT 1",
+            (code_u, uid, uid),
+        )
+        if conn.cur.fetchone():
+            return True
+        conn.execute(
+            "SELECT 1 FROM unseen_requests WHERE dm_room_code = ? AND (recipient_id = ? OR sender_id = ?) LIMIT 1",
+            (code_u, uid, uid),
+        )
+        if conn.cur.fetchone():
+            return True
+        return False
+    finally:
+        conn.close()

@@ -87,25 +87,13 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
                         repo.recordBackgroundPushAlert(alert, myUserId)
                         if (authToken.isNotBlank()) {
                             runCatching {
-                                val fresh = SynloApi.fetchMessages(roomCode, token = authToken, viewerId = myUserId)
+                                val fresh = SynloApi.fetchMessages(roomCode, token = authToken, viewerId = myUserId, limit = 30)
                                 repo.syncRoomMessagesFromServer(
                                     roomCode = roomCode,
                                     fresh = fresh,
                                     myId = myUserId,
                                     isActiveRoom = CurrentForegroundRoom.activeRoomCode == roomCode
                                 )
-                                if (claimed && preview == "Encrypted message") {
-                                    val decryptedText = repo.getDecryptedPreview(roomCode, msgId)
-                                    if (decryptedText.isNotBlank()) {
-                                        SynloNotificationService.postDmNotificationFromPush(
-                                            context = applicationContext,
-                                            roomCode = roomCode,
-                                            senderName = senderName,
-                                            preview = decryptedText,
-                                            silentUpdate = true
-                                        )
-                                    }
-                                }
                             }
                         }
                     } finally {
