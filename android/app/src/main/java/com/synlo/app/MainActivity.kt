@@ -869,9 +869,33 @@ private fun SynloMobileApp(
     var onlineCount by remember { mutableIntStateOf(1) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+
+    suspend fun runUpdateCheck(manual: Boolean) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        try {
+            val found = SynloApi.checkForAppUpdate(BuildConfig.VERSION_NAME)
+            if (found != null) {
+                availableUpdate = found
+                val skippedVer = prefs.getString("skipped_update_version", "").orEmpty()
+                if (manual || skippedVer != found.versionName) {
+                    showUpdateDialog = true
+                }
+            } else if (manual) {
+                statusMessage = "You're on the latest version (v${BuildConfig.VERSION_NAME}) \u2713"
+            }
+        } finally {
+            checkingUpdate = false
+        }
+    }
 
     LaunchedEffect(Unit) {
-        availableUpdate = SynloApi.checkForAppUpdate(BuildConfig.VERSION_NAME)
+        while (true) {
+            runUpdateCheck(manual = false)
+            delay(6 * 60 * 60_000L)
+        }
     }
     var wsRef by remember { mutableStateOf<WebSocket?>(null) }
     var peerTypingName by remember { mutableStateOf<String?>(null) }
@@ -1693,9 +1717,30 @@ private fun SynloMobileApp(
 
 
 
-    if (availableUpdate != null) {
+    if (showUpdateDialog && availableUpdate != null) {
         val upd = availableUpdate!!
-        Dialog(onDismissRequest = { availableUpdate = null }) {
+        val sizeMbLabel = if (upd.apkSizeBytes > 0L) {
+            String.format(Locale.US, "%.1f MB", upd.apkSizeBytes / (1024f * 1024f))
+        } else {
+            ""
+        }
+        val targetDownloadUrl = upd.directApkUrl.ifBlank { upd.releaseHtmlUrl }
+        var downloadStarted by remember(upd.versionName) { mutableStateOf(false) }
+
+        fun launchApkDownload() {
+            runCatching {
+                val browserIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse(targetDownloadUrl)
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(browserIntent)
+                downloadStarted = true
+            }.onFailure {
+                statusMessage = "Could not open browser to download update"
+            }
+        }
+
+        Dialog(onDismissRequest = { showUpdateDialog = false }) {
             Surface(
                 color = BgCard,
                 shape = RoundedCornerShape(26.dp),
@@ -1708,56 +1753,118 @@ private fun SynloMobileApp(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Update Available • v${upd.versionName}",
+                        text = if (downloadStarted) "Almost Done!" else "Update Ready \u2022 v${upd.versionName}",
                         color = CyanNeon,
-                        fontSize = 18.sp,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "You are on v${BuildConfig.VERSION_NAME}. Download the latest release from GitHub:",
-                        color = TextSecondary,
-                        fontSize = 13.sp
-                    )
-                    Surface(
-                        color = BgElevated,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
-                    ) {
+                    if (!downloadStarted) {
                         Text(
-                            text = upd.releaseNotes.take(320),
-                            color = TextPrimary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(12.dp)
+                            text = if (sizeMbLabel.isNotEmpty())
+                                "You are on v${BuildConfig.VERSION_NAME}. Tap below to download the new $sizeMbLabel update — Synlo picked the right file for your phone."
+                            else
+                                "You are on v${BuildConfig.VERSION_NAME}. Tap below to download the latest Synlo update.",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
                         )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { availableUpdate = null },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                        Surface(
+                            color = BgElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
                         ) {
-                            Text("Later", color = TextSecondary)
+                            Text(
+                                text = upd.releaseNotes.take(320),
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                        GradientActionButton(
+                            text = if (sizeMbLabel.isNotEmpty()) "Update Now ($sizeMbLabel)" else "Update Now",
+                            loading = false,
+                            onClick = { launchApkDownload() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showUpdateDialog = false }) {
+                                Text("Remind Later", color = TextSecondary, fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = {
+                                    prefs.edit().putString("skipped_update_version", upd.versionName).apply()
+                                    showUpdateDialog = false
+                                }
+                            ) {
+                                Text("Skip v${upd.versionName}", color = TextMuted, fontSize = 12.sp)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Follow these 2 quick taps in your browser:",
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
+                        Surface(
+                            color = BgElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, BorderGlow, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "1. Tap \"Download\" (or \"Download anyway\") if asked.",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "2. When finished, tap \"Open\" at the bottom \u2192 then tap \"Update\".",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                         Button(
                             onClick = {
-                                availableUpdate = null
                                 runCatching {
-                                    val browserIntent = Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse(upd.releaseHtmlUrl)
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    context.startActivity(browserIntent)
+                                    context.startActivity(
+                                        Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
                                 }.onFailure {
-                                    statusMessage = "Could not open release page"
+                                    statusMessage = "Check your Downloads app or browser notification bar"
                                 }
                             },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoCore, contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Download Update")
+                            Text("Open Downloads Folder", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { launchApkDownload() }) {
+                                Text("Download Again", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(onClick = { showUpdateDialog = false }) {
+                                Text("Done", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1774,6 +1881,12 @@ private fun SynloMobileApp(
                                 unseen = unseen,
                                 roomConversations = roomConversations,
                                 preloadedChats = preloadedChats,
+                                availableUpdate = availableUpdate,
+                                checkingUpdate = checkingUpdate,
+                                onShowUpdateDialog = { showUpdateDialog = true },
+                                onCheckForUpdates = {
+                                    scope.launch { runUpdateCheck(manual = true) }
+                                },
                                 addingFriend = addingFriend,
                                 openingAnon = openingAnonInbox,
                                 deletingAccount = deletingAccount,
@@ -2804,6 +2917,10 @@ private fun InboxScreen(
     unseen: List<UnseenItem>,
     roomConversations: List<ConversationEntity>,
     preloadedChats: Map<String, List<ChatMessage>>,
+    availableUpdate: AppUpdateInfo? = null,
+    checkingUpdate: Boolean = false,
+    onShowUpdateDialog: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
     addingFriend: Boolean,
     openingAnon: Boolean,
     deletingAccount: Boolean,
@@ -3344,6 +3461,67 @@ private fun InboxScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "App Updates",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (availableUpdate != null)
+                                        "New v${availableUpdate.versionName} available \u2022 On v${BuildConfig.VERSION_NAME}"
+                                    else
+                                        "Current: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                    color = if (availableUpdate != null) EmeraldLive else TextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Surface(
+                                color = if (availableUpdate != null) EmeraldLive.copy(alpha = 0.2f) else CyanNeon.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .border(
+                                        1.dp,
+                                        if (availableUpdate != null) EmeraldLive.copy(alpha = 0.5f) else CyanNeon.copy(alpha = 0.45f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .bouncyClick(enabled = !checkingUpdate) {
+                                        if (availableUpdate != null) {
+                                            showSettingsDialog = false
+                                            onShowUpdateDialog()
+                                        } else {
+                                            onCheckForUpdates()
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = when {
+                                        checkingUpdate -> "Checking..."
+                                        availableUpdate != null -> "Update"
+                                        else -> "Check"
+                                    },
+                                    color = if (availableUpdate != null) EmeraldLive else CyanNeon,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(14.dp))
                             .bouncyClick(enabled = !deletingAccount) {
                                 showSettingsDialog = false
                                 onLogout()
@@ -3434,6 +3612,50 @@ private fun InboxScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (availableUpdate != null) {
+                item(key = "update_pill") {
+                    Surface(
+                        color = IndigoCore.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, CyanNeon.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                            .bouncyClick { onShowUpdateDialog() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Synlo v${availableUpdate.versionName} is ready",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Tap to update in 2 easy steps",
+                                    color = CyanNeon,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Surface(
+                                color = CyanNeon,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "Update",
+                                    color = Color(0xFF041019),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 Surface(
                     color = BgGlass,

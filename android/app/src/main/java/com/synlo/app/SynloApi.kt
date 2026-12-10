@@ -24,7 +24,10 @@ import java.util.concurrent.TimeUnit
 data class AppUpdateInfo(
     val versionName: String,
     val releaseNotes: String,
-    val releaseHtmlUrl: String
+    val releaseHtmlUrl: String,
+    val directApkUrl: String = "",
+    val apkSizeBytes: Long = 0L,
+    val apkFileName: String = ""
 )
 
 data class IceServerConfig(
@@ -671,10 +674,41 @@ object SynloApi {
                 if (tag.isBlank() || !isNewerVersion(tag, currentVersion)) return@withContext null
                 val htmlUrl = obj.optString("html_url", "").trim()
                     .ifBlank { "https://github.com/viraj025king/synlo/releases/tag/$tag" }
+                val assets = obj.optJSONArray("assets")
+                val apkAssets = mutableListOf<Triple<String, String, Long>>()
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optString("name", "").trim()
+                        val dlUrl = a.optString("browser_download_url", "").trim()
+                        val sizeBytes = a.optLong("size", 0L)
+                        if (name.endsWith(".apk", ignoreCase = true) && dlUrl.isNotBlank()) {
+                            apkAssets.add(Triple(name, dlUrl, sizeBytes))
+                        }
+                    }
+                }
+                val supportedAbis = android.os.Build.SUPPORTED_ABIS?.toList().orEmpty()
+                var matchedApk: Triple<String, String, Long>? = null
+                for (abi in supportedAbis) {
+                    matchedApk = apkAssets.firstOrNull { (name, _, _) ->
+                        name.contains(abi, ignoreCase = true)
+                    }
+                    if (matchedApk != null) break
+                }
+                if (matchedApk == null) {
+                    matchedApk = apkAssets.firstOrNull { (name, _, _) ->
+                        !name.contains("arm64", true) &&
+                            !name.contains("armeabi", true) &&
+                            !name.contains("x86", true)
+                    } ?: apkAssets.firstOrNull()
+                }
                 AppUpdateInfo(
                     versionName = tag.removePrefix("v").removePrefix("V"),
                     releaseNotes = obj.optString("body", "Bug fixes and improvements.").ifBlank { "Bug fixes and improvements." },
-                    releaseHtmlUrl = htmlUrl
+                    releaseHtmlUrl = htmlUrl,
+                    directApkUrl = matchedApk?.second.orEmpty(),
+                    apkSizeBytes = matchedApk?.third ?: 0L,
+                    apkFileName = matchedApk?.first.orEmpty()
                 )
             }
         } catch (_: Exception) {

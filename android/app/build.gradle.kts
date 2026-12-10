@@ -22,8 +22,8 @@ android {
         applicationId = "com.synlo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 16
-        versionName = "2.0.3"
+        versionCode = 17
+        versionName = "2.0.4"
     }
 
     signingConfigs {
