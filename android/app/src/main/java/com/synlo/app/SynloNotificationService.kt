@@ -7,11 +7,23 @@ import android.app.Service
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.util.Base64
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.graphics.drawable.IconCompat
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -243,31 +255,13 @@ class SynloNotificationService : Service() {
     }
 
     private fun postDmNotification(roomCode: String, senderName: String, preview: String) {
-        val tapIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra("open_room_code", roomCode)
-            putExtra("open_room_title", senderName)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            roomCode.hashCode(),
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        postDmNotificationFromPush(
+            context = this,
+            roomCode = roomCode,
+            senderName = senderName,
+            preview = preview,
+            silentUpdate = false
         )
-
-        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(senderName)
-            .setContentText(preview)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(roomCode.hashCode(), notification)
     }
 
 
@@ -496,6 +490,28 @@ class SynloNotificationService : Service() {
             return true
         }
 
+        private fun decodeCircularAvatarBitmap(dataUrl: String?): Bitmap? {
+            if (dataUrl.isNullOrBlank()) return null
+            return runCatching {
+                val raw = dataUrl.substringAfter("base64,", dataUrl)
+                val bytes = Base64.decode(raw, Base64.DEFAULT)
+                val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+                val size = 128
+                val scaled = Bitmap.createScaledBitmap(src, size, size, true)
+                val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(output)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                val rect = Rect(0, 0, size, size)
+                canvas.drawARGB(0, 0, 0, 0)
+                canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                canvas.drawBitmap(scaled, rect, rect, paint)
+                if (scaled !== src) scaled.recycle()
+                src.recycle()
+                output
+            }.getOrNull()
+        }
+
         fun postDmNotificationFromPush(
             context: Context,
             roomCode: String,
@@ -503,6 +519,17 @@ class SynloNotificationService : Service() {
             preview: String,
             silentUpdate: Boolean = false
         ) {
+            val sp = context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            val mutedRooms = sp.getStringSet("muted_rooms_set", emptySet()) ?: emptySet()
+            if (roomCode in mutedRooms) return
+
+            val conv = runCatching {
+                runBlocking { SynloDatabase.get(context.applicationContext).conversationDao().getByRoomCode(roomCode) }
+            }.getOrNull()
+            if (conv?.isMuted == true) return
+            val effectivePreview = if (conv?.isLocked == true) "New locked message" else preview
+            val avatarBmp = if (conv?.isLocked == true) null else decodeCircularAvatarBitmap(conv?.peerAvatarData)
+
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val msgChannel = NotificationChannel(
@@ -533,18 +560,66 @@ class SynloNotificationService : Service() {
                 tapIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+
+            val replyIntent = Intent(context, SynloDirectReplyReceiver::class.java).apply {
+                action = SynloDirectReplyReceiver.ACTION_INLINE_REPLY
+                putExtra(SynloDirectReplyReceiver.EXTRA_ROOM_CODE, roomCode)
+            }
+            val replyPending = PendingIntent.getBroadcast(
+                context,
+                roomCode.hashCode() + 17,
+                replyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            val remoteInput = RemoteInput.Builder(SynloDirectReplyReceiver.KEY_TEXT_REPLY)
+                .setLabel("Reply to $senderName...")
+                .build()
+            val replyAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Reply",
+                replyPending
+            )
+                .addRemoteInput(remoteInput)
+                .setAllowGeneratedReplies(true)
+                .build()
+
+            val readIntent = Intent(context, SynloDirectReplyReceiver::class.java).apply {
+                action = SynloDirectReplyReceiver.ACTION_MARK_READ
+                putExtra(SynloDirectReplyReceiver.EXTRA_ROOM_CODE, roomCode)
+            }
+            val readPending = PendingIntent.getBroadcast(
+                context,
+                roomCode.hashCode() + 31,
+                readIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val senderPerson = Person.Builder()
+                .setName(senderName)
+                .apply {
+                    if (avatarBmp != null) setIcon(IconCompat.createWithBitmap(avatarBmp))
+                }
+                .build()
+            val mePerson = Person.Builder().setName("You").build()
+            val style = NotificationCompat.MessagingStyle(mePerson)
+                .addMessage(effectivePreview, System.currentTimeMillis(), senderPerson)
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(senderName)
-                .setContentText(preview)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+                .setContentText(effectivePreview)
+                .setStyle(style)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setOnlyAlertOnce(silentUpdate)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
-                .build()
-            nm.notify(roomCode.hashCode(), notification)
+                .addAction(replyAction)
+                .addAction(android.R.drawable.ic_menu_view, "Mark Read", readPending)
+            if (avatarBmp != null) {
+                builder.setLargeIcon(avatarBmp)
+            }
+            nm.notify(roomCode.hashCode(), builder.build())
         }
 
         fun stop(context: Context) {

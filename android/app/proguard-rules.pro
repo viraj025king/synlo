@@ -46,3 +46,9 @@
 # Media3 Transformer / Effect
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
+
+# Biometric & ZXing QR
+-keep class androidx.biometric.** { *; }
+-dontwarn androidx.biometric.**
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**

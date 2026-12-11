@@ -152,10 +152,11 @@ private data class NotificationNavTarget(
     val openRoomTitle: String = "",
     val openIncomingCall: Boolean = false,
     val acceptIncomingCall: Boolean = false,
+    val addFriendHandle: String = "",
     val seq: Long = 0L
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity() {
     private var navTrigger by mutableStateOf<NotificationNavTarget?>(null)
 
     private fun parseNotificationIntent(intent: Intent?) {
@@ -164,12 +165,19 @@ class MainActivity : ComponentActivity() {
         val roomTitle = intent.getStringExtra("open_room_title").orEmpty().trim()
         val incomingCall = intent.getBooleanExtra("open_incoming_call", false)
         val acceptCall = intent.getBooleanExtra("accept_incoming_call", false)
-        if (roomCode.isNotBlank() || incomingCall || acceptCall) {
+        val dataUri = intent.data
+        val qrHandle = if (dataUri != null && dataUri.scheme == "synlo" && dataUri.host == "add") {
+            dataUri.getQueryParameter("u").orEmpty().ifBlank {
+                dataUri.getQueryParameter("uid").orEmpty()
+            }.trim()
+        } else ""
+        if (roomCode.isNotBlank() || incomingCall || acceptCall || qrHandle.isNotBlank()) {
             navTrigger = NotificationNavTarget(
                 openRoomCode = roomCode,
                 openRoomTitle = roomTitle,
                 openIncomingCall = incomingCall || acceptCall,
                 acceptIncomingCall = acceptCall,
+                addFriendHandle = qrHandle,
                 seq = System.nanoTime()
             )
             intent.removeExtra("open_room_code")
@@ -306,7 +314,7 @@ private fun splitClockAndMeridiem(formatted: String): Pair<String, String> {
     }
 }
 
-private fun Modifier.bouncyClick(
+internal fun Modifier.bouncyClick(
     enabled: Boolean = true,
     pressedScale: Float = 0.96f,
     onClick: () -> Unit
@@ -387,7 +395,7 @@ private fun downsampleWaveformCsv(samples: List<Int>, targetCount: Int = 26): St
     return out.joinToString(",")
 }
 
-private fun formatVoiceDuration(ms: Long): String {
+internal fun formatVoiceDuration(ms: Long): String {
     val secs = (ms / 1000L).coerceAtLeast(0L)
     return String.format(Locale.US, "%d:%02d", secs / 60L, secs % 60L)
 }
@@ -418,7 +426,7 @@ private fun RichMessageText(
     val annotated = remember(normalized, textColor, linkColor, codeBg) {
         androidx.compose.ui.text.buildAnnotatedString {
             val tokenRegex = Regex(
-                """(https?://[^\s)]+)|(\*\*\*(.+?)\*\*\*)|(\*\*(.+?)\*\*)|(__(.+?)__)|(\*(.+?)\*)|(_(.+?)_)|(~~(.+?)~~)|(`([^`]+)`)"""
+                """(https?://[^\s)]+)|(\*\*\*(.+?)\*\*\*)|(\*\*(.+?)\*\*)|(__(.+?)__)|(\*(.+?)\*)|(_(.+?)_)|(~~(.+?)~~)|(`([^`]+)`)|(?<![A-Za-z0-9_])(@[A-Za-z0-9_]{2,24})"""
             )
             var lastIndex = 0
             for (match in tokenRegex.findAll(normalized)) {
@@ -433,6 +441,7 @@ private fun RichMessageText(
                 val italicUnder = match.groups[11]?.value
                 val strike = match.groups[13]?.value
                 val code = match.groups[15]?.value
+                val mention = match.groups[16]?.value
 
                 when {
                     url != null -> {
@@ -499,6 +508,16 @@ private fun RichMessageText(
                             )
                         )
                         append(" $code ")
+                        pop()
+                    }
+                    mention != null -> {
+                        pushStyle(
+                            androidx.compose.ui.text.SpanStyle(
+                                color = linkColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        append(mention)
                         pop()
                     }
                 }
@@ -749,6 +768,9 @@ private fun SynloMobileApp(
 
     var user by remember { mutableStateOf<UserProfile?>(null) }
     var friends by remember { mutableStateOf<List<FriendItem>>(emptyList()) }
+    var groups by remember { mutableStateOf<List<GroupItem>>(emptyList()) }
+    var stories by remember { mutableStateOf<List<StoryItem>>(emptyList()) }
+    var deepAddHandle by remember { mutableStateOf("") }
     val notifPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { }
@@ -959,6 +981,8 @@ private fun SynloMobileApp(
         token = ""
         user = null
         friends = emptyList()
+        groups = emptyList()
+        stories = emptyList()
         unseen = emptyList()
         preloadedChats.clear()
         locallyReadRooms.clear()
@@ -1066,7 +1090,11 @@ private fun SynloMobileApp(
         ed.apply()
         user = effectiveUser
         friends = dash.friends
+        groups = dash.groups
         unseen = dash.unseen
+        if (token.isNotBlank()) {
+            scope.launch { stories = SynloApi.fetchStories(token) }
+        }
         val myInitId = dash.user.id
         dash.roomMessages.forEach { (code, msgs) ->
             if (msgs.isNotEmpty() || !preloadedChats.containsKey(code)) {
@@ -1356,6 +1384,39 @@ private fun SynloMobileApp(
                                 }
                             }
                         },
+                        onMessageEdited = { messageId, editedContent, editedAt ->
+                            scope.launch {
+                                repository.updateMessageEdited(messageId, editedContent, editedAt)
+                                if (activeChat?.code == target.code) {
+                                    val updated = messages.map { m ->
+                                        if (m.id == messageId) m.copy(content = editedContent, editedAt = editedAt) else m
+                                    }
+                                    messages = updated
+                                    preloadedChats[target.code] = updated
+                                }
+                            }
+                        },
+                        onViewOnceOpened = { messageId ->
+                            scope.launch {
+                                repository.markViewOnceOpenedLocal(messageId)
+                                if (activeChat?.code == target.code) {
+                                    val updated = messages.map { m ->
+                                        if (m.id == messageId) m.copy(imageData = "", audioData = "", videoUrl = "", viewOnceOpened = true) else m
+                                    }
+                                    messages = updated
+                                    preloadedChats[target.code] = updated
+                                }
+                            }
+                        },
+                        onRoomPinned = { pinnedId, pinnedPreview ->
+                            scope.launch {
+                                repository.updatePinnedBannerLocal(target.code, pinnedId, pinnedPreview)
+                                val cur = activeChat
+                                if (cur != null && cur.code == target.code) {
+                                    activeChat = cur.copy(pinnedMessageId = pinnedId, pinnedPreview = pinnedPreview)
+                                }
+                            }
+                        },
                         onClosed = {
                             closedSignal.complete(Unit)
                         }
@@ -1378,6 +1439,11 @@ private fun SynloMobileApp(
 
     LaunchedEffect(notificationNav?.seq, booting, user?.id, friends, unseen) {
         val nav = notificationNav ?: return@LaunchedEffect
+        if (nav.addFriendHandle.isNotBlank() && !booting && user != null) {
+            deepAddHandle = nav.addFriendHandle
+            onConsumeNotificationNav()
+            return@LaunchedEffect
+        }
         if (nav.openIncomingCall) {
             callManager.setMinimizedState(false)
             if (nav.acceptIncomingCall && callManager.phase == CallPhase.INCOMING_RINGING) {
@@ -1588,8 +1654,46 @@ private fun SynloMobileApp(
                                 onlineCount = onlineCount,
                                 peerTypingName = peerTypingName,
                                 unseenBusy = unseenBusy,
+                                friends = friends,
+                                groups = groups,
                                 onTypingChanged = { emitTypingSignal(it) },
                                 onToast = { statusMessage = it },
+                                onTargetUpdated = { activeChat = it },
+                                onGroupUpdated = { groups = it },
+                                onToggleFriendPrefs = { fId, pin, arch, mute, lock ->
+                                    if (token.isNotBlank()) {
+                                        scope.launch {
+                                            val res = SynloApi.updateFriendChatPrefs(token, fId, pin, arch, mute, lock)
+                                            if (res.isSuccess) {
+                                                runCatching {
+                                                    val dash = SynloApi.preloadDashboardData(token)
+                                                    applyPreloadedDashboard(dash)
+                                                }
+                                                val fUpdated = friends.firstOrNull { it.friendId == fId }
+                                                val cur = activeChat
+                                                if (cur != null && cur.senderId == fId && fUpdated != null) {
+                                                    activeChat = cur.copy(
+                                                        isPinned = pin ?: cur.isPinned,
+                                                        isArchived = arch ?: cur.isArchived,
+                                                        isMuted = mute ?: cur.isMuted,
+                                                        isLocked = lock ?: cur.isLocked
+                                                    )
+                                                }
+                                            } else {
+                                                statusMessage = res.exceptionOrNull()?.message ?: "Could not update preference"
+                                            }
+                                        }
+                                    }
+                                },
+                                onForwardToRoom = { destCode, destTitle, fwdMsg ->
+                                    scope.launch {
+                                        val ok = SynloApi.sendQuickReplyAndRead(token, destCode, fwdMsg.content.ifBlank { if (fwdMsg.imageData.isNotBlank()) "[Photo]" else "[Media]" }, myId)
+                                        if (!ok && wsRef != null && destCode == currentTarget.code) {
+                                            wsRef?.send(JSONObject().put("type", "message").put("content", fwdMsg.content).put("image_data", fwdMsg.imageData).put("is_forwarded", true).toString())
+                                        }
+                                        statusMessage = "Forwarded to $destTitle"
+                                    }
+                                },
                                 onDeleteMessage = { msg, mode ->
                                     val updated = if (mode == "all") {
                                         messages.map { item ->
@@ -1642,7 +1746,7 @@ private fun SynloMobileApp(
                                         }
                                     }
                                 },
-                                onSend = { text, imageData, audioData, audioDurationMs, audioWaveform, reply, videoUrl, videoThumb, videoDurationMs ->
+                                onSend = { text, imageData, audioData, audioDurationMs, audioWaveform, reply, videoUrl, videoThumb, videoDurationMs, isViewOnce, isForwarded ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     SynloSfx.play(
                                         context,
@@ -1672,12 +1776,29 @@ private fun SynloMobileApp(
                                         audioWaveform = audioWaveform,
                                         videoUrl = videoUrl,
                                         videoThumb = videoThumb,
-                                        videoDurationMs = videoDurationMs
+                                        videoDurationMs = videoDurationMs,
+                                        viewOnce = isViewOnce,
+                                        isForwarded = isForwarded
                                     )
                                     val updated = messages + optimisticMsg
                                     messages = updated
                                     preloadedChats[currentTarget.code] = updated
                                     scope.launch {
+                                        var linkJson = ""
+                                        if (!isViewOnce && text.contains("http", ignoreCase = true)) {
+                                            val matchedUrl = Regex("https?://[^\\s)]+").find(text)?.value
+                                            if (matchedUrl != null) {
+                                                val lp = SynloApi.fetchLinkPreview(matchedUrl)
+                                                if (lp != null) {
+                                                    linkJson = JSONObject()
+                                                        .put("url", lp.url)
+                                                        .put("title", lp.title)
+                                                        .put("description", lp.description)
+                                                        .put("site_name", lp.siteName)
+                                                        .toString()
+                                                }
+                                            }
+                                        }
                                         repository.insertOptimisticOutgoing(
                                             id = optimisticMsg.id,
                                             roomCode = currentTarget.code,
@@ -1696,7 +1817,10 @@ private fun SynloMobileApp(
                                             audioWaveform = audioWaveform,
                                             videoUrl = videoUrl,
                                             videoThumb = videoThumb,
-                                            videoDurationMs = videoDurationMs
+                                            videoDurationMs = videoDurationMs,
+                                            isForwarded = isForwarded,
+                                            viewOnce = isViewOnce,
+                                            linkPreviewJson = linkJson
                                         )
 
                                         val payload = JSONObject()
@@ -1704,6 +1828,11 @@ private fun SynloMobileApp(
                                             .put("content", text)
                                             .put("image_data", imageData)
                                             .put("client_nonce", nonce)
+                                            .put("view_once", isViewOnce)
+                                            .put("is_forwarded", isForwarded)
+                                        if (linkJson.isNotBlank()) {
+                                            payload.put("link_preview_json", linkJson)
+                                        }
                                         if (audioData.isNotBlank()) {
                                             payload.put("msg_kind", "voice")
                                             payload.put("audio_data", audioData)
@@ -1940,10 +2069,42 @@ private fun SynloMobileApp(
                             InboxScreen(
                                 onOpenCalls = { showCallsHub = true },
                                 user = currentUser,
+                                token = token,
                                 friends = friends,
+                                groups = groups,
+                                stories = stories,
                                 unseen = unseen,
                                 roomConversations = roomConversations,
                                 preloadedChats = preloadedChats,
+                                deepAddHandle = deepAddHandle,
+                                onClearDeepAdd = { deepAddHandle = "" },
+                                onStoriesUpdated = { stories = it },
+                                onGroupsUpdated = { groups = it },
+                                onUserUpdated = { user = it },
+                                onToggleFriendPrefs = { fId, pin, arch, mute, lock ->
+                                    if (token.isNotBlank()) {
+                                        scope.launch {
+                                            val res = SynloApi.updateFriendChatPrefs(token, fId, pin, arch, mute, lock)
+                                            if (res.isSuccess) {
+                                                runCatching {
+                                                    val dash = SynloApi.preloadDashboardData(token)
+                                                    applyPreloadedDashboard(dash)
+                                                }
+                                            } else {
+                                                statusMessage = res.exceptionOrNull()?.message ?: "Could not update preference"
+                                            }
+                                        }
+                                    }
+                                },
+                                onReplyStory = { targetUserId, _, textReply ->
+                                    val fr = friends.firstOrNull { it.friendId == targetUserId }
+                                    if (fr != null && token.isNotBlank()) {
+                                        scope.launch {
+                                            SynloApi.sendQuickReplyAndRead(token, fr.dmRoomCode, "Story reply: $textReply", currentUser.id)
+                                            statusMessage = "Replied to @${fr.username}"
+                                        }
+                                    }
+                                },
                                 availableUpdate = availableUpdate,
                                 checkingUpdate = checkingUpdate,
                                 activeThemeId = activeThemeId,
@@ -1992,7 +2153,35 @@ private fun SynloMobileApp(
                                             isAnon = false,
                                             isUnseen = false,
                                             senderId = f.friendId,
-                                            avatarData = f.avatarData
+                                            avatarData = f.avatarData,
+                                            isGroup = false,
+                                            pinnedMessageId = f.pinnedMessageId,
+                                            pinnedPreview = f.pinnedPreview,
+                                            peerMood = f.moodText,
+                                            peerIsOnline = f.isOnline,
+                                            peerLastSeen = f.lastSeenAt,
+                                            isMuted = f.isMuted,
+                                            isPinned = f.isPinned,
+                                            isArchived = f.isArchived,
+                                            isLocked = f.isLocked,
+                                            peerBio = f.bio,
+                                            peerUid = f.uid
+                                        )
+                                    )
+                                },
+                                onOpenGroup = { g ->
+                                    openChatRoom(
+                                        ActiveChatTarget(
+                                            code = g.code,
+                                            title = g.name,
+                                            badge = "${g.memberCount} members",
+                                            isAnon = false,
+                                            isUnseen = false,
+                                            senderId = g.createdBy,
+                                            avatarData = g.avatarData,
+                                            isGroup = true,
+                                            pinnedMessageId = g.pinnedMessageId,
+                                            pinnedPreview = g.pinnedPreview
                                         )
                                     )
                                 },
@@ -2484,7 +2673,7 @@ private fun FullScreenVideoPlayerDialog(
 }
 
 @Composable
-private fun SynloAvatar(
+internal fun SynloAvatar(
     avatarData: String,
     seed: String,
     initial: String,
@@ -2980,10 +3169,20 @@ private fun AuthEntryScreen(
 @Composable
 private fun InboxScreen(
     user: UserProfile,
+    token: String,
     friends: List<FriendItem>,
+    groups: List<GroupItem>,
+    stories: List<StoryItem>,
     unseen: List<UnseenItem>,
     roomConversations: List<ConversationEntity>,
     preloadedChats: Map<String, List<ChatMessage>>,
+    deepAddHandle: String = "",
+    onClearDeepAdd: () -> Unit = {},
+    onStoriesUpdated: (List<StoryItem>) -> Unit = {},
+    onGroupsUpdated: (List<GroupItem>) -> Unit = {},
+    onUserUpdated: (UserProfile) -> Unit = {},
+    onToggleFriendPrefs: (friendId: String, pin: Boolean?, arch: Boolean?, mute: Boolean?, lock: Boolean?) -> Unit = { _, _, _, _, _ -> },
+    onReplyStory: (userId: String, username: String, replyText: String) -> Unit = { _, _, _ -> },
     availableUpdate: AppUpdateInfo? = null,
     checkingUpdate: Boolean = false,
     activeThemeId: String = SynloThemes.ObsidianNeon.id,
@@ -2997,6 +3196,7 @@ private fun InboxScreen(
     onOpenCalls: () -> Unit = {},
     onAddFriend: (String, () -> Unit) -> Unit,
     onOpenFriend: (FriendItem) -> Unit,
+    onOpenGroup: (GroupItem) -> Unit = {},
     onOpenUnseen: (UnseenItem) -> Unit,
     onOpenAnon: (String, () -> Unit) -> Unit,
     onUpdateProfile: (newUsername: String, newBio: String, newAvatarData: String?, onDone: (String?) -> Unit) -> Unit,
@@ -3009,10 +3209,185 @@ private fun InboxScreen(
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var showAnonDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showQrCardDialog by remember { mutableStateOf(false) }
+    var showGroupDialog by remember { mutableStateOf(false) }
+    var showCreateStoryDialog by remember { mutableStateOf(false) }
+    var showMoodDialog by remember { mutableStateOf(false) }
+    var activeStoryUserId by remember { mutableStateOf<String?>(null) }
+    var showArchived by remember { mutableStateOf(false) }
+    var vaultUnlocked by remember { mutableStateOf(false) }
+    var selectedFriendActions by remember { mutableStateOf<FriendItem?>(null) }
     var friendInput by remember { mutableStateOf("") }
     var anonCodeInput by remember { mutableStateOf("") }
     var deleteConfirmText by remember { mutableStateOf("") }
     var deleteLocalError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(deepAddHandle) {
+        if (deepAddHandle.isNotBlank()) {
+            friendInput = deepAddHandle
+            showAddFriendDialog = true
+            onClearDeepAdd()
+        }
+    }
+
+    if (showQrCardDialog) {
+        SynloQrCardDialog(
+            user = user,
+            onDismiss = { showQrCardDialog = false },
+            onCopyUid = {
+                copyToClipboard(context, "Synlo UID", user.uid)
+                onToast("UID copied")
+            }
+        )
+    }
+    if (showCreateStoryDialog && token.isNotBlank()) {
+        CreateStoryDialog(
+            token = token,
+            onDismiss = { showCreateStoryDialog = false },
+            onCreated = { created -> onStoriesUpdated(listOf(created) + stories) },
+            onToast = onToast
+        )
+    }
+    if (showGroupDialog && token.isNotBlank()) {
+        CreateOrJoinGroupDialog(
+            token = token,
+            friends = friends,
+            onDismiss = { showGroupDialog = false },
+            onDone = { details, updatedGroups ->
+                onGroupsUpdated(updatedGroups)
+                updatedGroups.firstOrNull { it.code == details.code }?.let { onOpenGroup(it) }
+            },
+            onToast = onToast
+        )
+    }
+    if (showMoodDialog) {
+        MoodPickerDialog(
+            currentMood = user.moodText,
+            onDismiss = { showMoodDialog = false },
+            onSaveMood = { newMood ->
+                if (token.isNotBlank()) {
+                    scope.launch {
+                        if (SynloApi.updatePrivacyMood(token, moodText = newMood)) {
+                            onUserUpdated(user.copy(moodText = newMood))
+                            onToast(if (newMood.isBlank()) "Mood cleared" else "Mood updated")
+                        }
+                    }
+                }
+            }
+        )
+    }
+    val viewingUserId = activeStoryUserId
+    if (viewingUserId != null) {
+        val uStories = remember(stories, viewingUserId) { stories.filter { it.userId == viewingUserId } }
+        if (uStories.isNotEmpty()) {
+            StoryViewerDialog(
+                token = token,
+                myId = user.id,
+                userStories = uStories,
+                onDismiss = { activeStoryUserId = null },
+                onViewed = { sid ->
+                    if (token.isNotBlank()) {
+                        scope.launch { SynloApi.markStoryViewed(token, sid) }
+                        onStoriesUpdated(stories.map { if (it.id == sid) it.copy(seenByMe = true) else it })
+                    }
+                },
+                onDeleteStory = { sid ->
+                    if (token.isNotBlank()) {
+                        scope.launch {
+                            if (SynloApi.deleteStory(token, sid)) {
+                                onStoriesUpdated(stories.filterNot { it.id == sid })
+                                onToast("Story deleted")
+                            }
+                        }
+                    }
+                },
+                onReplyDm = onReplyStory
+            )
+        } else {
+            activeStoryUserId = null
+        }
+    }
+
+    val selFriendMenu = selectedFriendActions
+    if (selFriendMenu != null) {
+        AlertDialog(
+            onDismissRequest = { selectedFriendActions = null },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("@${selFriendMenu.username}", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onToggleFriendPrefs(selFriendMenu.friendId, !selFriendMenu.isPinned, null, null, null)
+                            selectedFriendActions = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        PinIcon(tint = CyanNeon, size = 15.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (selFriendMenu.isPinned) "Unpin Chat" else "Pin to Top (max 3)", color = TextPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onToggleFriendPrefs(selFriendMenu.friendId, null, null, !selFriendMenu.isMuted, null)
+                            selectedFriendActions = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        BellOffIcon(tint = CyanNeon, size = 15.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (selFriendMenu.isMuted) "Unmute Notifications" else "Mute Notifications", color = TextPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onToggleFriendPrefs(selFriendMenu.friendId, null, !selFriendMenu.isArchived, null, null)
+                            selectedFriendActions = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ArchiveIcon(tint = CyanNeon, size = 15.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (selFriendMenu.isArchived) "Unarchive Chat" else "Archive Chat", color = TextPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val act = context as? androidx.fragment.app.FragmentActivity
+                            val nextLock = !selFriendMenu.isLocked
+                            if (act != null) {
+                                SynloVaultHelper.authenticateVault(
+                                    activity = act,
+                                    title = if (nextLock) "Lock @${selFriendMenu.username}" else "Unlock @${selFriendMenu.username}",
+                                    subtitle = "Confirm biometrics or PIN",
+                                    onSuccess = {
+                                        onToggleFriendPrefs(selFriendMenu.friendId, null, null, null, nextLock)
+                                        onToast(if (nextLock) "Moved to Locked Vault" else "Unlocked chat")
+                                    },
+                                    onError = { onToast(it) }
+                                )
+                            } else {
+                                onToggleFriendPrefs(selFriendMenu.friendId, null, null, null, nextLock)
+                            }
+                            selectedFriendActions = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FingerprintIcon(tint = CyanNeon, size = 15.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (selFriendMenu.isLocked) "Unlock from Vault" else "Lock in Privacy Vault", color = TextPrimary)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedFriendActions = null }) { Text("Close", color = CyanNeon) }
+            }
+        )
+    }
 
     val filteredFriends = remember(friends, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -3215,6 +3590,125 @@ private fun InboxScreen(
                         }
                     }
 
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PaletteIcon(tint = CyanNeon, size = 16.dp)
+                                Text(
+                                    text = "Appearance & Theme",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(SynloThemes.all, key = { "theme_${it.id}" }) { themeItem ->
+                                    val selected = themeItem.id == activeThemeId
+                                    Surface(
+                                        color = themeItem.bgCard,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .width(120.dp)
+                                            .border(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) themeItem.accentTertiary else themeItem.borderGlass,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .bouncyClick { onSelectTheme(themeItem.id) }
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Box(modifier = Modifier.size(20.dp).clip(CircleShape).background(themeItem.brandGradient))
+                                                if (selected) CheckIcon(tint = themeItem.accentTertiary, size = 13.dp)
+                                            }
+                                            Text(themeItem.name, color = themeItem.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = BgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                    ) {
+                        var hideLastSeen by remember(user.hideLastSeen) { mutableStateOf(user.hideLastSeen) }
+                        var disableReceipts by remember(user.disableReadReceipts) { mutableStateOf(user.disableReadReceipts) }
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Presence & Privacy Controls", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (user.moodText.isNotBlank()) "Mood: ${user.moodText}" else "Live Mood Note: None",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { showMoodDialog = true }) {
+                                    Text("Edit Mood", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text("Hide Online & Last Seen", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Friends won't see your active timestamp", color = TextMuted, fontSize = 10.sp)
+                                }
+                                Switch(
+                                    checked = hideLastSeen,
+                                    onCheckedChange = { ch ->
+                                        hideLastSeen = ch
+                                        onUserUpdated(user.copy(hideLastSeen = ch))
+                                        if (token.isNotBlank()) scope.launch { SynloApi.updatePrivacyMood(token, hideLastSeen = ch) }
+                                    }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text("Disable Read Receipts", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Don't turn peer message ticks purple when reading", color = TextMuted, fontSize = 10.sp)
+                                }
+                                Switch(
+                                    checked = disableReceipts,
+                                    onCheckedChange = { ch ->
+                                        disableReceipts = ch
+                                        onUserUpdated(user.copy(disableReadReceipts = ch))
+                                        if (token.isNotBlank()) scope.launch { SynloApi.updatePrivacyMood(token, disableReadReceipts = ch) }
+                                    }
+                                )
+                            }
+                        }
+                    }
 
                     Surface(
                         color = BgElevated,
@@ -3827,10 +4321,20 @@ private fun InboxScreen(
     }
     val sortedFriends = remember(filteredFriends, unreadCountByRoom, convByRoom, preloadedChats.size) {
         filteredFriends.sortedWith(
-            compareByDescending<FriendItem> { (unreadCountByRoom[it.dmRoomCode] ?: 0) > 0 }
+            compareByDescending<FriendItem> { it.isPinned || (convByRoom[it.dmRoomCode]?.isPinned == true) }
+                .thenByDescending { (unreadCountByRoom[it.dmRoomCode] ?: 0) > 0 }
                 .thenByDescending { convByRoom[it.dmRoomCode]?.lastTimestamp ?: 0L }
                 .thenByDescending { preloadedChats[it.dmRoomCode]?.lastOrNull()?.createdAt.orEmpty() }
         )
+    }
+    val lockedFriends = remember(sortedFriends, convByRoom) {
+        sortedFriends.filter { it.isLocked || (convByRoom[it.dmRoomCode]?.isLocked == true) }
+    }
+    val archivedFriends = remember(sortedFriends, convByRoom) {
+        sortedFriends.filter { (it.isArchived || (convByRoom[it.dmRoomCode]?.isArchived == true)) && !(it.isLocked || (convByRoom[it.dmRoomCode]?.isLocked == true)) }
+    }
+    val regularFriends = remember(sortedFriends, convByRoom) {
+        sortedFriends.filter { !(it.isArchived || (convByRoom[it.dmRoomCode]?.isArchived == true)) && !(it.isLocked || (convByRoom[it.dmRoomCode]?.isLocked == true)) }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -3999,29 +4503,42 @@ private fun InboxScreen(
                         }
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
-                                color = IndigoCore.copy(alpha = 0.24f),
-                                shape = RoundedCornerShape(14.dp),
+                                color = BgElevated,
+                                shape = RoundedCornerShape(13.dp),
                                 modifier = Modifier
-                                    .size(42.dp)
-                                    .border(1.dp, IndigoCore.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .size(38.dp)
+                                    .border(1.dp, BorderGlass, RoundedCornerShape(13.dp))
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .bouncyClick { showQrCardDialog = true }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    QrCodeIcon(tint = CyanNeon, size = 17.dp)
+                                }
+                            }
+                            Surface(
+                                color = IndigoCore.copy(alpha = 0.24f),
+                                shape = RoundedCornerShape(13.dp),
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .border(1.dp, IndigoCore.copy(alpha = 0.55f), RoundedCornerShape(13.dp))
+                                    .clip(RoundedCornerShape(13.dp))
                                     .bouncyClick { onOpenCalls() }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    PhoneIcon(tint = TextPrimary, size = 18.dp)
+                                    PhoneIcon(tint = TextPrimary, size = 17.dp)
                                 }
                             }
                             Surface(
                                 color = BgElevated,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(13.dp),
                                 modifier = Modifier
-                                    .size(42.dp)
-                                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .size(38.dp)
+                                    .border(1.dp, LightCatcherBorder, RoundedCornerShape(13.dp))
+                                    .clip(RoundedCornerShape(13.dp))
                                     .bouncyClick {
                                         deleteConfirmText = ""
                                         deleteLocalError = null
@@ -4077,36 +4594,155 @@ private fun InboxScreen(
                 }
             }
 
-            if (friends.isNotEmpty() && searchQuery.isEmpty()) {
-                item {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+            if (searchQuery.isEmpty()) {
+                item(key = "stories_strip") {
+                    StoriesAndNotesStrip(
+                        me = user,
+                        friends = friends,
+                        stories = stories,
+                        onOpenCreateStory = { showCreateStoryDialog = true },
+                        onOpenStoryUser = { uid -> activeStoryUserId = uid },
+                        onOpenMoodPicker = { showMoodDialog = true }
+                    )
+                }
+            }
+
+            if (lockedFriends.isNotEmpty() && searchQuery.isEmpty()) {
+                item(key = "locked_vault_header") {
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderGlow.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                            .bouncyClick {
+                                if (vaultUnlocked) {
+                                    vaultUnlocked = false
+                                } else {
+                                    val act = context as? androidx.fragment.app.FragmentActivity
+                                    if (act != null) {
+                                        SynloVaultHelper.authenticateVault(
+                                            activity = act,
+                                            title = "Locked Chats Vault",
+                                            subtitle = "Verify biometrics or PIN to reveal ${lockedFriends.size} chats",
+                                            onSuccess = { vaultUnlocked = true },
+                                            onError = { onToast(it) }
+                                        )
+                                    } else {
+                                        vaultUnlocked = true
+                                    }
+                                }
+                            }
                     ) {
-                        items(friends, key = { "quick_" + it.friendId }) { f ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .width(64.dp)
-                                    .bouncyClick { onOpenFriend(f) }
-                            ) {
-                                SynloAvatar(
-                                    avatarData = f.avatarData,
-                                    seed = f.username,
-                                    initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
-                                    sizeDp = 54,
-                                    cornerRadiusDp = -1,
-                                    textSizeSp = 19,
-                                    modifier = Modifier.border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                                )
-                                Spacer(Modifier.height(5.dp))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FingerprintIcon(tint = CyanNeon, size = 18.dp)
                                 Text(
-                                    text = f.displayName.substringBefore(" "),
-                                    color = TextSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = if (vaultUnlocked) "Locked Chats (${lockedFriends.size}) • Tap to hide" else "Locked Chats (${lockedFriends.size})",
+                                    color = TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
+                            }
+                            Text(if (vaultUnlocked) "HIDE" else "UNLOCK", color = CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                if (vaultUnlocked) {
+                    items(lockedFriends, key = { "vault_${it.friendId}" }) { f ->
+                        Surface(
+                            color = BgElevated,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .bouncyClick { onOpenFriend(f) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SynloAvatar(f.avatarData, f.username, f.displayName.firstOrNull()?.uppercase() ?: "S", 38, 12, 15)
+                                    Column {
+                                        Text(f.displayName, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text("Locked • Hold to manage", color = CyanNeon, fontSize = 11.sp)
+                                    }
+                                }
+                                TextButton(onClick = { selectedFriendActions = f }) {
+                                    Text("Manage", color = CyanNeon, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (groups.isNotEmpty()) {
+                item(key = "groups_hdr") {
+                    Text(
+                        text = "GROUPS (${groups.size})",
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                items(groups, key = { "grp_${it.code}" }) { g ->
+                    val conv = convByRoom[g.code]
+                    Surface(
+                        color = BgCard,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, LightCatcherBorder, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .bouncyClick { onOpenGroup(g) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(IndigoCore.copy(alpha = 0.24f))
+                                        .border(1.dp, CyanNeon.copy(alpha = 0.4f), RoundedCornerShape(15.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    GroupIcon(tint = CyanNeon, size = 20.dp)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(g.name, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = conv?.lastMessage?.takeIf { it.isNotBlank() } ?: "${g.memberCount} members • ${g.code}",
+                                        color = TextMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if ((conv?.unreadCount ?: 0) > 0) {
+                                Surface(color = IndigoCore, shape = CircleShape) {
+                                    Text(
+                                        text = conv!!.unreadCount.toString(),
+                                        color = OnAccent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -4269,7 +4905,7 @@ private fun InboxScreen(
                     }
                 }
             } else {
-                items(sortedFriends, key = { it.friendId }) { f ->
+                items(regularFriends, key = { it.friendId }) { f ->
                     val unreadMsgsCount = unreadCountByRoom[f.dmRoomCode] ?: 0
                     val hasUnread = unreadMsgsCount > 0
                     val conv = convByRoom[f.dmRoomCode]
@@ -4291,6 +4927,8 @@ private fun InboxScreen(
                             SynloRepository.statusToDeliveryState(conv.lastMessageState)
                         else -> lastCachedMsg?.deliveryState ?: DeliveryState.DELIVERED
                     }
+                    val isPinnedRow = f.isPinned || (conv?.isPinned == true)
+                    val isMutedRow = f.isMuted || (conv?.isMuted == true)
                     Surface(
                         color = if (hasUnread) BgElevated else BgCard,
                         shape = RoundedCornerShape(18.dp),
@@ -4302,33 +4940,57 @@ private fun InboxScreen(
                                 RoundedCornerShape(18.dp)
                             )
                             .clip(RoundedCornerShape(18.dp))
-                            .bouncyClick { onOpenFriend(f) }
+                            .pointerInput(f.friendId) {
+                                detectTapGestures(
+                                    onTap = { onOpenFriend(f) },
+                                    onLongPress = { selectedFriendActions = f }
+                                )
+                            }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SynloAvatar(
-                                avatarData = f.avatarData,
-                                seed = f.username,
-                                initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
-                                sizeDp = 44,
-                                cornerRadiusDp = 15,
-                                textSizeSp = 17,
-                                enablePreview = true,
-                                previewTitle = f.displayName
-                            )
+                            Box {
+                                SynloAvatar(
+                                    avatarData = f.avatarData,
+                                    seed = f.username,
+                                    initial = f.displayName.firstOrNull()?.uppercase() ?: "S",
+                                    sizeDp = 44,
+                                    cornerRadiusDp = 15,
+                                    textSizeSp = 17,
+                                    enablePreview = true,
+                                    previewTitle = f.displayName
+                                )
+                                if (f.isOnline) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(BgCard)
+                                            .padding(2.dp)
+                                            .clip(CircleShape)
+                                            .background(EmeraldLive)
+                                    )
+                                }
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = f.displayName,
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(
+                                        text = f.displayName,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isPinnedRow) PinIcon(tint = CyanNeon, size = 12.dp)
+                                    if (isMutedRow) BellOffIcon(tint = TextMuted, size = 12.dp)
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -4386,6 +5048,48 @@ private fun InboxScreen(
                     }
                 }
             }
+            if (archivedFriends.isNotEmpty()) {
+                item(key = "archived_toggle") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showArchived = !showArchived }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ArchiveIcon(tint = TextMuted, size = 14.dp)
+                            Text("Archived Chats (${archivedFriends.size})", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(if (showArchived) "Hide" else "Show", color = CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (showArchived) {
+                    items(archivedFriends, key = { "arch_${it.friendId}" }) { f ->
+                        Surface(
+                            color = BgCard,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
+                                .pointerInput(f.friendId) {
+                                    detectTapGestures(onTap = { onOpenFriend(f) }, onLongPress = { selectedFriendActions = f })
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(f.displayName, color = TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text("Hold to unarchive", color = TextMuted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         Surface(
@@ -4393,12 +5097,12 @@ private fun InboxScreen(
             shape = RoundedCornerShape(99.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .padding(horizontal = 14.dp, vertical = 14.dp)
                 .border(1.dp, LightCatcherBorder, RoundedCornerShape(99.dp))
         ) {
             Row(
                 modifier = Modifier.padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -4406,17 +5110,17 @@ private fun InboxScreen(
                         .clip(RoundedCornerShape(99.dp))
                         .background(BrandGradient)
                         .bouncyClick { showAddFriendDialog = true }
-                        .padding(horizontal = 18.dp, vertical = 12.dp)
+                        .padding(horizontal = 14.dp, vertical = 11.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PlusIcon(tint = OnAccent)
                         Text(
-                            text = "Add Friend",
+                            text = "Friend",
                             color = OnAccent,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -4429,18 +5133,42 @@ private fun InboxScreen(
                         .clip(RoundedCornerShape(99.dp))
                         .background(BgElevated)
                         .border(1.dp, BorderGlass, RoundedCornerShape(99.dp))
-                        .bouncyClick { showAnonDialog = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .bouncyClick { showGroupDialog = true }
+                        .padding(horizontal = 14.dp, vertical = 11.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GroupIcon(tint = CyanNeon, size = 15.dp)
+                        Text(
+                            text = "Group",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(BgElevated)
+                        .border(1.dp, BorderGlass, RoundedCornerShape(99.dp))
+                        .bouncyClick { showAnonDialog = true }
+                        .padding(horizontal = 13.dp, vertical = 11.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         GhostMaskIcon(tint = CyanNeon)
                         Text(
-                            text = "Anonymous",
+                            text = "Anon",
                             color = TextPrimary,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false
@@ -4462,12 +5190,18 @@ private fun ChatScreen(
     onlineCount: Int,
     peerTypingName: String? = null,
     unseenBusy: Boolean,
+    friends: List<FriendItem> = emptyList(),
+    groups: List<GroupItem> = emptyList(),
     onTypingChanged: (Boolean) -> Unit = {},
     onToast: (String) -> Unit,
+    onTargetUpdated: (ActiveChatTarget) -> Unit = {},
+    onGroupUpdated: (List<GroupItem>) -> Unit = {},
+    onToggleFriendPrefs: (friendId: String, pin: Boolean?, arch: Boolean?, mute: Boolean?, lock: Boolean?) -> Unit = { _, _, _, _, _ -> },
+    onForwardToRoom: (roomCode: String, title: String, msg: ChatMessage) -> Unit = { _, _, _ -> },
     onDeleteMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onReactMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
-    onSend: (String, String, String, Long, String, ReplyPreview?, String, String, Long) -> Unit,
+    onSend: (String, String, String, Long, String, ReplyPreview?, String, String, Long, Boolean, Boolean) -> Unit,
     onStartCall: (Boolean) -> Unit = {},
     onUnseenAction: (String) -> Unit
 ) {
@@ -4490,7 +5224,44 @@ private fun ChatScreen(
     var showDisappearDialog by remember { mutableStateOf(false) }
     var selectedMessageForDelete by remember { mutableStateOf<ChatMessage?>(null) }
     var replyTarget by remember(target.code) { mutableStateOf<ReplyPreview?>(null) }
+    var viewOnceMode by remember(target.code) { mutableStateOf(false) }
+    var editTargetMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var editMsgInput by remember { mutableStateOf("") }
+    var forwardTargetMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var viewOnceOpeningMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var showProfileHubDialog by remember { mutableStateOf(false) }
+    var sharedMediaList by remember { mutableStateOf<List<MessageEntity>>(emptyList()) }
+    var searchBarOpen by remember(target.code) { mutableStateOf(false) }
+    var searchMsgQuery by remember(target.code) { mutableStateOf("") }
+    var searchMatchIds by remember(target.code) { mutableStateOf<List<String>>(emptyList()) }
+    var searchMatchCursor by remember(target.code) { mutableIntStateOf(0) }
     val haptics = LocalHapticFeedback.current
+
+    LaunchedEffect(showProfileHubDialog, target.code) {
+        if (showProfileHubDialog) {
+            sharedMediaList = repo.getRoomSharedMedia(target.code)
+        }
+    }
+
+    LaunchedEffect(searchBarOpen, searchMsgQuery, target.code) {
+        if (searchBarOpen && searchMsgQuery.isNotBlank()) {
+            val hits = repo.searchRoomMessages(target.code, searchMsgQuery)
+            searchMatchIds = hits.map { it.id }
+            searchMatchCursor = 0
+            val firstHitId = searchMatchIds.firstOrNull()
+            if (firstHitId != null) {
+                for (i in 0 until pagedItems.itemCount) {
+                    if (pagedItems.peek(i)?.id == firstHitId) {
+                        listState.animateScrollToItem(i)
+                        break
+                    }
+                }
+            }
+        } else {
+            searchMatchIds = emptyList()
+            searchMatchCursor = 0
+        }
+    }
 
     LaunchedEffect(target.code, disappearTtlMs) {
         while (disappearTtlMs > 0L) {
@@ -4561,7 +5332,9 @@ private fun ChatScreen(
                     } else {
                         val rep = replyTarget
                         replyTarget = null
-                        onSend("", "", b64, elapsed, waveCsv, rep, "", "", 0L)
+                        val vo = viewOnceMode
+                        viewOnceMode = false
+                        onSend("", "", b64, elapsed, waveCsv, rep, "", "", 0L, vo, false)
                     }
                 }
             }
@@ -4836,7 +5609,9 @@ private fun ChatScreen(
                             val rep = replyTarget
                             replyTarget = null
                             inputText = ""
-                            onSend(caption, "", "", 0L, "", rep, uploadedUrl, payload.thumbDataUrl, payload.durationMs)
+                            val vo = viewOnceMode
+                            viewOnceMode = false
+                            onSend(caption, "", "", 0L, "", rep, uploadedUrl, payload.thumbDataUrl, payload.durationMs, vo, false)
                         } catch (t: Throwable) {
                             onToast(t.localizedMessage ?: "Could not compress/send video")
                         } finally {
@@ -4924,6 +5699,65 @@ private fun ChatScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Reply", fontWeight = FontWeight.Bold, color = OnAccent)
                         }
+                        OutlinedButton(
+                            onClick = {
+                                forwardTargetMsg = msgToDelete
+                                selectedMessageForDelete = null
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ForwardIcon(tint = CyanNeon, size = 15.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Forward", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        }
+                        if (!target.isAnon && !msgToDelete.id.startsWith("local_") && authToken.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val pinPrev = when {
+                                        msgToDelete.content.isNotBlank() -> msgToDelete.content.take(120)
+                                        msgToDelete.imageData.isNotBlank() -> "Photo"
+                                        msgToDelete.videoUrl.isNotBlank() -> "Video"
+                                        else -> "Pinned message"
+                                    }
+                                    scope.launch {
+                                        if (SynloApi.pinRoomMessage(authToken, target.code, msgToDelete.id, pinPrev)) {
+                                            repo.updatePinnedBannerLocal(target.code, msgToDelete.id, pinPrev)
+                                            onTargetUpdated(target.copy(pinnedMessageId = msgToDelete.id, pinnedPreview = pinPrev))
+                                            onToast("Pinned to top of chat")
+                                        }
+                                    }
+                                    selectedMessageForDelete = null
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                PinIcon(tint = CyanNeon, size = 15.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Pin to Chat", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            }
+                        }
+                        if (msgToDelete.senderId == myId && msgToDelete.content.isNotBlank() && !msgToDelete.id.startsWith("local_") && authToken.isNotBlank()) {
+                            val ageMs = SynloRepository.parseIsoToEpochMs(msgToDelete.createdAt).let { if (it > 0L) System.currentTimeMillis() - it else 0L }
+                            if (ageMs <= 900_000L) {
+                                OutlinedButton(
+                                    onClick = {
+                                        editTargetMsg = msgToDelete
+                                        editMsgInput = msgToDelete.content
+                                        selectedMessageForDelete = null
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = BgElevated, contentColor = TextPrimary),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    EditIcon(tint = CyanNeon, size = 15.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Edit Message", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                }
+                            }
+                        }
                         if (msgToDelete.content.isNotBlank()) {
                             OutlinedButton(
                                 onClick = {
@@ -4975,6 +5809,119 @@ private fun ChatScreen(
                     Text("Cancel", color = CyanNeon, fontWeight = FontWeight.SemiBold)
                 }
             }
+        )
+    }
+
+    viewOnceOpeningMsg?.let { voMsg ->
+        ViewOnceSecureDialog(
+            msg = voMsg,
+            onDismissAndConsume = {
+                viewOnceOpeningMsg = null
+                if (voMsg.senderId != myId && !voMsg.id.startsWith("local_") && authToken.isNotBlank()) {
+                    scope.launch {
+                        repo.markViewOnceOpenedLocal(voMsg.id)
+                        SynloApi.openViewOnceMessage(authToken, voMsg.id)
+                    }
+                }
+            }
+        )
+    }
+
+    forwardTargetMsg?.let { fMsg ->
+        ForwardMessageDialog(
+            friends = friends,
+            groups = groups,
+            onDismiss = { forwardTargetMsg = null },
+            onSelectTarget = { destCode, destTitle ->
+                onForwardToRoom(destCode, destTitle, fMsg)
+            }
+        )
+    }
+
+    editTargetMsg?.let { eMsg ->
+        AlertDialog(
+            onDismissRequest = { editTargetMsg = null },
+            containerColor = BgCard,
+            title = { Text("Edit Message", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+            text = {
+                OutlinedTextField(
+                    value = editMsgInput,
+                    onValueChange = { editMsgInput = it },
+                    maxLines = 4,
+                    colors = synloFieldColors(),
+                    shape = RoundedCornerShape(13.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = editMsgInput.isNotBlank(),
+                    onClick = {
+                        val txt = editMsgInput.trim()
+                        val mid = eMsg.id
+                        editTargetMsg = null
+                        scope.launch {
+                            val res = SynloApi.editMessage(authToken, mid, txt)
+                            if (res != null) {
+                                repo.updateMessageEdited(mid, res.first, res.second)
+                            } else {
+                                onToast("Could not edit message (15 min limit)")
+                            }
+                        }
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editTargetMsg = null }) { Text("Cancel", color = CyanNeon) }
+            }
+        )
+    }
+
+    if (showProfileHubDialog) {
+        ContactProfileHubDialog(
+            target = target,
+            token = authToken,
+            myId = myId,
+            friends = friends,
+            groups = groups,
+            sharedMediaMessages = sharedMediaList,
+            onDismiss = { showProfileHubDialog = false },
+            onToggleChatPref = { pin, arch, mute, lock ->
+                val fId = target.senderId
+                if (!fId.isNullOrBlank()) {
+                    if (lock != null) {
+                        val act = context as? androidx.fragment.app.FragmentActivity
+                        if (act != null) {
+                            SynloVaultHelper.authenticateVault(
+                                activity = act,
+                                title = if (lock) "Lock Chat" else "Unlock Chat",
+                                subtitle = "Verify biometrics or PIN",
+                                onSuccess = { onToggleFriendPrefs(fId, pin, arch, mute, lock) },
+                                onError = { onToast(it) }
+                            )
+                        } else {
+                            onToggleFriendPrefs(fId, pin, arch, mute, lock)
+                        }
+                    } else {
+                        onToggleFriendPrefs(fId, pin, arch, mute, lock)
+                    }
+                }
+            },
+            onGroupUpdated = onGroupUpdated,
+            onOpenImage = { imgData ->
+                scope.launch {
+                    val bmp = withContext(Dispatchers.Default) { decodeDataUrlBitmap(imgData) }
+                    if (bmp != null) {
+                        showProfileHubDialog = false
+                        previewImageBitmap = bmp
+                    }
+                }
+            },
+            onOpenVideo = { vUrl ->
+                showProfileHubDialog = false
+                previewVideoUrl = vUrl
+            },
+            onToast = onToast
         )
     }
 
@@ -5101,55 +6048,88 @@ private fun ChatScreen(
                         }
                     }
                     Spacer(Modifier.width(10.dp))
-                    SynloAvatar(
-                        avatarData = target.avatarData,
-                        seed = target.badge,
-                        initial = target.title.firstOrNull()?.uppercase() ?: "S",
-                        sizeDp = 38,
-                        cornerRadiusDp = 13,
-                        textSizeSp = 15,
-                        enablePreview = true,
-                        previewTitle = target.title
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = target.title,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !target.isAnon) { showProfileHubDialog = true }
+                            .padding(vertical = 2.dp)
+                    ) {
+                        SynloAvatar(
+                            avatarData = target.avatarData,
+                            seed = target.badge,
+                            initial = target.title.firstOrNull()?.uppercase() ?: "S",
+                            sizeDp = 38,
+                            cornerRadiusDp = 13,
+                            textSizeSp = 15,
+                            enablePreview = target.isAnon,
+                            previewTitle = target.title
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(EmeraldLive.copy(alpha = liveDotAlpha))
-                            )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (!peerTypingName.isNullOrBlank()) "typing..." else "${target.badge}  •  $onlineCount online",
-                                color = if (!peerTypingName.isNullOrBlank()) EmeraldLive else CyanNeon,
-                                fontSize = 11.sp,
-                                fontWeight = if (!peerTypingName.isNullOrBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                                text = target.title,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val presenceSub = remember(peerTypingName, target, onlineCount) {
+                                when {
+                                    !peerTypingName.isNullOrBlank() -> "typing..."
+                                    target.isGroup -> "${target.badge} • $onlineCount active"
+                                    onlineCount > 1 || target.peerIsOnline -> "Online"
+                                    target.peerLastSeen.isNotBlank() -> formatLastSeenLabel(false, target.peerLastSeen).ifBlank { target.badge }
+                                    else -> "${target.badge} • $onlineCount online"
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (!peerTypingName.isNullOrBlank() || onlineCount > 1 || target.peerIsOnline) EmeraldLive else TextMuted)
+                                )
+                                Text(
+                                    text = presenceSub,
+                                    color = if (!peerTypingName.isNullOrBlank() || presenceSub == "Online") EmeraldLive else CyanNeon,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (!peerTypingName.isNullOrBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Surface(
+                            color = if (searchBarOpen) CyanNeon.copy(alpha = 0.16f) else BgElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .border(1.dp, if (searchBarOpen) CyanNeon else BorderGlass, RoundedCornerShape(12.dp))
+                                .bouncyClick {
+                                    searchBarOpen = !searchBarOpen
+                                    if (!searchBarOpen) searchMsgQuery = ""
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                SearchIcon(tint = if (searchBarOpen) CyanNeon else TextSecondary, size = 15.dp)
+                            }
+                        }
                         Surface(
                             color = if (disappearTtlMs > 0L) CyanNeon.copy(alpha = 0.16f) else BgElevated,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .height(38.dp)
+                                .height(36.dp)
                                 .border(
                                     1.dp,
                                     if (disappearTtlMs > 0L) CyanNeon.copy(alpha = 0.55f) else BorderGlass,
@@ -5158,13 +6138,13 @@ private fun ChatScreen(
                                 .bouncyClick { showDisappearDialog = true }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 TimerIcon(
                                     tint = if (disappearTtlMs > 0L) CyanNeon else TextSecondary,
-                                    size = 15.dp
+                                    size = 14.dp
                                 )
                                 val ttlTag = SynloRepository.formatTtlShort(disappearTtlMs)
                                 if (ttlTag.isNotEmpty()) {
@@ -5177,29 +6157,29 @@ private fun ChatScreen(
                                 }
                             }
                         }
-                        if (!target.isAnon && !target.isUnseen && !target.senderId.isNullOrBlank()) {
+                        if (!target.isAnon && !target.isUnseen && !target.isGroup && !target.senderId.isNullOrBlank()) {
                             Surface(
                                 color = BgElevated,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .border(1.dp, BorderGlass, RoundedCornerShape(12.dp))
                                     .bouncyClick { onStartCall(false) }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    PhoneIcon(tint = TextPrimary, size = 17.dp)
+                                    PhoneIcon(tint = TextPrimary, size = 16.dp)
                                 }
                             }
                             Surface(
                                 color = IndigoCore.copy(alpha = 0.25f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .border(1.dp, IndigoCore.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                                     .bouncyClick { onStartCall(true) }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    VideoCameraIcon(tint = CyanNeon, size = 17.dp)
+                                    VideoCameraIcon(tint = CyanNeon, size = 16.dp)
                                 }
                             }
                         }
@@ -5221,6 +6201,125 @@ private fun ChatScreen(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = searchBarOpen) {
+                Surface(
+                    color = BgCard,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, BorderGlow, RoundedCornerShape(14.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SearchIcon(tint = CyanNeon, size = 14.dp)
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchMsgQuery.isEmpty()) Text("Search in chat...", color = TextMuted, fontSize = 13.sp)
+                            BasicTextField(
+                                value = searchMsgQuery,
+                                onValueChange = { searchMsgQuery = it },
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                                cursorBrush = SolidColor(CyanNeon),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchMatchIds.isNotEmpty()) {
+                            Text("${searchMatchCursor + 1}/${searchMatchIds.size}", color = CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Next",
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clickable {
+                                        val nextIdx = (searchMatchCursor + 1) % searchMatchIds.size
+                                        searchMatchCursor = nextIdx
+                                        val targetId = searchMatchIds[nextIdx]
+                                        for (i in 0 until pagedItems.itemCount) {
+                                            if (pagedItems.peek(i)?.id == targetId) {
+                                                scope.launch { listState.animateScrollToItem(i) }
+                                                break
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    searchBarOpen = false
+                                    searchMsgQuery = ""
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CloseIcon(
+                                tint = TextSecondary,
+                                size = 13.dp
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = target.pinnedPreview.isNotBlank()) {
+                Surface(
+                    color = BgCard,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, CyanNeon.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (target.pinnedMessageId.isNotBlank()) {
+                                for (i in 0 until pagedItems.itemCount) {
+                                    if (pagedItems.peek(i)?.id == target.pinnedMessageId) {
+                                        scope.launch { listState.animateScrollToItem(i) }
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PinIcon(tint = CyanNeon, size = 14.dp)
+                        Text(
+                            text = "Pinned: ${target.pinnedPreview}",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (authToken.isNotBlank() && !target.isAnon) {
+                            Text(
+                                text = "Unpin",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.clickable {
+                                    scope.launch {
+                                        if (SynloApi.pinRoomMessage(authToken, target.code, "", "")) {
+                                            repo.updatePinnedBannerLocal(target.code, "", "")
+                                            onTargetUpdated(target.copy(pinnedMessageId = "", pinnedPreview = ""))
+                                        }
+                                    }
+                                }
                             )
                         }
                     }
@@ -5335,7 +6434,12 @@ private fun ChatScreen(
                         audioWaveform = entity.audioWaveform,
                         videoUrl = entity.videoUrl,
                         videoThumb = entity.videoThumb,
-                        videoDurationMs = entity.videoDurationMs
+                        videoDurationMs = entity.videoDurationMs,
+                        editedAt = entity.editedAt,
+                        isForwarded = entity.isForwarded,
+                        viewOnce = entity.viewOnce,
+                        viewOnceOpened = entity.viewOnceOpened,
+                        linkPreviewJson = entity.linkPreviewJson
                     )
                     val isSent = m.senderId == myId
                     val bubbleShape = if (isSent) {
@@ -5467,7 +6571,53 @@ private fun ChatScreen(
                                                 fontSize = 13.sp,
                                                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
                                             )
+                                        } else if (m.viewOnce) {
+                                            if (m.isForwarded) {
+                                                Text("Forwarded", color = bubbleFg.copy(alpha = 0.65f), fontSize = 10.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                                            }
+                                            Surface(
+                                                color = if (isSent) Color.Black.copy(alpha = 0.25f) else CyanNeon.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .border(1.dp, if (m.viewOnceOpened) BorderGlass else CyanNeon.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                                    .clickable(enabled = !m.viewOnceOpened && (m.imageData.isNotBlank() || m.content.isNotBlank())) {
+                                                        viewOnceOpeningMsg = m
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    EyeIcon(tint = if (m.viewOnceOpened) TextMuted else CyanNeon, size = 16.dp)
+                                                    Text(
+                                                        text = when {
+                                                            m.viewOnceOpened -> "Opened"
+                                                            m.imageData.isNotBlank() -> "1 • Tap to view photo once"
+                                                            else -> "1 • Tap to view once"
+                                                        },
+                                                        color = if (m.viewOnceOpened) TextMuted else bubbleFg,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
                                         } else {
+                                            if (m.isForwarded) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    modifier = Modifier.padding(bottom = 2.dp)
+                                                ) {
+                                                    ForwardIcon(tint = bubbleFg.copy(alpha = 0.68f), size = 11.dp)
+                                                    Text(
+                                                        text = "Forwarded",
+                                                        color = bubbleFg.copy(alpha = 0.68f),
+                                                        fontSize = 10.sp,
+                                                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                                    )
+                                                }
+                                            }
                                             if (m.replyToId.isNotBlank()) {
                                                 Surface(
                                                     color = if (isSent) Color.Black.copy(alpha = 0.22f) else palette.bgElevated.copy(alpha = 0.72f),
@@ -5734,6 +6884,9 @@ private fun ChatScreen(
                                                     }
                                                 )
                                             }
+                                            if (m.linkPreviewJson.isNotBlank()) {
+                                                LinkPreviewCard(linkPreviewJson = m.linkPreviewJson, isSent = isSent)
+                                            }
                                         }
                                         if (timeLabel.isNotEmpty() || isSent) {
                                             val (clockText, meridiemText) = splitClockAndMeridiem(timeLabel)
@@ -5744,6 +6897,14 @@ private fun ChatScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
+                                                if (m.editedAt.isNotBlank()) {
+                                                    Text(
+                                                        text = "edited",
+                                                        color = bubbleFg.copy(alpha = 0.56f),
+                                                        fontSize = 9.sp,
+                                                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                                    )
+                                                }
                                                 if (clockText.isNotEmpty()) {
                                                     Text(
                                                         text = buildAnnotatedString {
@@ -5995,8 +7156,26 @@ private fun ChatScreen(
                             }
                             Text(if (pendingImages.size > 1) "${pendingImages.size} photos ready to send" else "Photo ready to send", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        TextButton(onClick = { pendingImages = emptyList() }) {
-                            Text("Remove", color = DangerSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                color = if (viewOnceMode) CyanNeon.copy(alpha = 0.25f) else BgElevated,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .border(1.dp, if (viewOnceMode) CyanNeon else BorderGlass, CircleShape)
+                                    .clickable { viewOnceMode = !viewOnceMode }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    EyeIcon(tint = if (viewOnceMode) CyanNeon else TextMuted, size = 12.dp)
+                                    Text("1x", color = if (viewOnceMode) CyanNeon else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            TextButton(onClick = { pendingImages = emptyList(); viewOnceMode = false }) {
+                                Text("Remove", color = DangerSoft, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -6137,7 +7316,9 @@ private fun ChatScreen(
                                         val txt = inputText.trim()
                                         val imgs = pendingImages
                                         val rep = replyTarget
+                                        val vo = viewOnceMode
                                         replyTarget = null
+                                        viewOnceMode = false
                                         if (imgs.isNotEmpty()) {
                                             imgs.forEachIndexed { index, imgData ->
                                                 onSend(
@@ -6149,13 +7330,15 @@ private fun ChatScreen(
                                                     if (index == 0) rep else null,
                                                     "",
                                                     "",
-                                                    0L
+                                                    0L,
+                                                    vo,
+                                                    false
                                                 )
                                             }
                                             inputText = ""
                                             pendingImages = emptyList()
                                         } else if (txt.isNotEmpty()) {
-                                            onSend(txt, "", "", 0L, "", rep, "", "", 0L)
+                                            onSend(txt, "", "", 0L, "", rep, "", "", 0L, vo, false)
                                             inputText = ""
                                         }
                                     },
@@ -6234,7 +7417,7 @@ private val synloBitmapCache = object : LruCache<String, android.graphics.Bitmap
 }
 
 @Composable
-private fun rememberDecodedDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
+internal fun rememberDecodedDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
     val key = remember(dataUrl) {
         if (dataUrl.isBlank()) ""
         else "${dataUrl.length}_${dataUrl.take(40).hashCode()}_${dataUrl.takeLast(24).hashCode()}"

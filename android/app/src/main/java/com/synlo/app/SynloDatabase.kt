@@ -33,7 +33,18 @@ data class ConversationEntity(
     val unreadCount: Int = 0,
     val isAnon: Boolean = false,
     val isUnseen: Boolean = false,
-    val peerPublicKey: String = ""
+    val peerPublicKey: String = "",
+    val isGroup: Boolean = false,
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+    val isMuted: Boolean = false,
+    val isLocked: Boolean = false,
+    val memberCount: Int = 2,
+    val pinnedMessageId: String = "",
+    val pinnedPreview: String = "",
+    val peerMood: String = "",
+    val peerIsOnline: Boolean = false,
+    val peerLastSeen: String = ""
 )
 
 @Entity(
@@ -64,12 +75,17 @@ data class MessageEntity(
     val videoUrl: String = "",
     val videoThumb: String = "",
     val videoDurationMs: Long = 0L,
-    val textExpired: Boolean = false
+    val textExpired: Boolean = false,
+    val editedAt: String = "",
+    val isForwarded: Boolean = false,
+    val viewOnce: Boolean = false,
+    val viewOnceOpened: Boolean = false,
+    val linkPreviewJson: String = ""
 )
 
 @Dao
 interface ConversationDao {
-    @Query("SELECT * FROM conversations WHERE isAnon = 0 ORDER BY (unreadCount > 0) DESC, lastTimestamp DESC, peerUsername ASC")
+    @Query("SELECT * FROM conversations WHERE isAnon = 0 ORDER BY isPinned DESC, (unreadCount > 0) DESC, lastTimestamp DESC, peerUsername ASC")
     fun observeDirectConversations(): Flow<List<ConversationEntity>>
 
     @Query("SELECT * FROM conversations WHERE roomCode = :roomCode LIMIT 1")
@@ -108,6 +124,12 @@ interface ConversationDao {
 
     @Query("DELETE FROM conversations WHERE roomCode NOT IN (:activeCodes) AND isAnon = 0")
     suspend fun deleteRemovedDirectConversations(activeCodes: List<String>)
+
+    @Query("UPDATE conversations SET pinnedMessageId = :msgId, pinnedPreview = :preview WHERE roomCode = :roomCode")
+    suspend fun updatePinnedBanner(roomCode: String, msgId: String, preview: String)
+
+    @Query("UPDATE conversations SET isPinned = :isPinned, isArchived = :isArchived, isMuted = :isMuted, isLocked = :isLocked WHERE roomCode = :roomCode")
+    suspend fun updateChatPrefs(roomCode: String, isPinned: Boolean, isArchived: Boolean, isMuted: Boolean, isLocked: Boolean)
 
     @Query("DELETE FROM conversations")
     suspend fun clearAll()
@@ -148,6 +170,18 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE conversationId = :conversationId AND timestamp <= :cutoffTs AND imageData = '' AND videoUrl = '' AND audioData = ''")
     suspend fun deleteExpiredPureText(conversationId: String, cutoffTs: Long)
 
+    @Query("UPDATE messages SET content = :content, editedAt = :editedAt WHERE id = :messageId")
+    suspend fun updateMessageEdited(messageId: String, content: String, editedAt: String)
+
+    @Query("UPDATE messages SET imageData = '', audioData = '', audioWaveform = '', videoUrl = '', videoThumb = '', viewOnceOpened = 1 WHERE id = :messageId")
+    suspend fun markViewOnceOpened(messageId: String)
+
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND deletedForAll = 0 AND LOWER(content) LIKE '%' || LOWER(:query) || '%' ORDER BY timestamp DESC LIMIT 120")
+    suspend fun searchRoomMessages(conversationId: String, query: String): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND deletedForAll = 0 AND viewOnce = 0 AND (imageData != '' OR videoUrl != '' OR audioData != '' OR linkPreviewJson != '') ORDER BY timestamp DESC LIMIT 150")
+    suspend fun getRoomSharedMedia(conversationId: String): List<MessageEntity>
+
     @Query("UPDATE messages SET reactionsJson = :reactionsJson WHERE id = :messageId")
     suspend fun updateReactions(messageId: String, reactionsJson: String)
 
@@ -166,7 +200,7 @@ interface MessageDao {
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SynloDatabase : RoomDatabase() {
@@ -198,6 +232,27 @@ abstract class SynloDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN isGroup INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN isArchived INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN isMuted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN isLocked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN memberCount INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN pinnedMessageId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN pinnedPreview TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN peerMood TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN peerIsOnline INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN peerLastSeen TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN editedAt TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN isForwarded INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN viewOnce INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN viewOnceOpened INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN linkPreviewJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun get(context: Context): SynloDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -205,7 +260,7 @@ abstract class SynloDatabase : RoomDatabase() {
                     SynloDatabase::class.java,
                     "synlo_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

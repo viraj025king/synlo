@@ -306,6 +306,50 @@ def init_db():
             created_at TEXT NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS groups (
+            code TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            avatar_data TEXT DEFAULT '',
+            created_by TEXT NOT NULL,
+            pinned_message_id TEXT DEFAULT '',
+            pinned_preview TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS group_members (
+            group_code TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            joined_at TEXT NOT NULL,
+            PRIMARY KEY (group_code, user_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS stories (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            username TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            avatar_data TEXT DEFAULT '',
+            media_data TEXT DEFAULT '',
+            caption TEXT DEFAULT '',
+            bg_style TEXT DEFAULT 'obsidian',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS story_views (
+            story_id TEXT NOT NULL,
+            viewer_id TEXT NOT NULL,
+            viewer_name TEXT NOT NULL,
+            viewed_at TEXT NOT NULL,
+            PRIMARY KEY (story_id, viewer_id)
+        )
+    """)
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS messages (
             id {serial_pk},
@@ -337,6 +381,17 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT DEFAULT ''")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS fcm_token TEXT DEFAULT ''")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS public_key TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS mood_text TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_online INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_last_seen INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS disable_read_receipts INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_pinned INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_archived INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_muted INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_locked INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS pinned_message_id TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS pinned_preview TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for_all INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS seen_by TEXT DEFAULT ''")
@@ -350,6 +405,11 @@ def init_db():
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_url TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_thumb TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_duration_ms INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_forwarded INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS view_once INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS view_once_opened INTEGER DEFAULT 0")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS link_preview_json TEXT DEFAULT ''")
     else:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "uid" not in cols:
@@ -362,6 +422,30 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN fcm_token TEXT DEFAULT ''")
         if "public_key" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN public_key TEXT DEFAULT ''")
+        if "mood_text" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN mood_text TEXT DEFAULT ''")
+        if "last_seen_at" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN last_seen_at TEXT DEFAULT ''")
+        if "is_online" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN is_online INTEGER DEFAULT 0")
+        if "hide_last_seen" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN hide_last_seen INTEGER DEFAULT 0")
+        if "disable_read_receipts" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN disable_read_receipts INTEGER DEFAULT 0")
+        fr_cols = {row[1] for row in conn.execute("PRAGMA table_info(friends)").fetchall()}
+        if "is_pinned" not in fr_cols:
+            conn.execute("ALTER TABLE friends ADD COLUMN is_pinned INTEGER DEFAULT 0")
+        if "is_archived" not in fr_cols:
+            conn.execute("ALTER TABLE friends ADD COLUMN is_archived INTEGER DEFAULT 0")
+        if "is_muted" not in fr_cols:
+            conn.execute("ALTER TABLE friends ADD COLUMN is_muted INTEGER DEFAULT 0")
+        if "is_locked" not in fr_cols:
+            conn.execute("ALTER TABLE friends ADD COLUMN is_locked INTEGER DEFAULT 0")
+        rm_cols = {row[1] for row in conn.execute("PRAGMA table_info(rooms)").fetchall()}
+        if "pinned_message_id" not in rm_cols:
+            conn.execute("ALTER TABLE rooms ADD COLUMN pinned_message_id TEXT DEFAULT ''")
+        if "pinned_preview" not in rm_cols:
+            conn.execute("ALTER TABLE rooms ADD COLUMN pinned_preview TEXT DEFAULT ''")
         msg_cols = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
         if "deleted_for" not in msg_cols:
             conn.execute("ALTER TABLE messages ADD COLUMN deleted_for TEXT DEFAULT ''")
@@ -389,6 +473,16 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN video_thumb TEXT DEFAULT ''")
         if "video_duration_ms" not in msg_cols:
             conn.execute("ALTER TABLE messages ADD COLUMN video_duration_ms INTEGER DEFAULT 0")
+        if "edited_at" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN edited_at TEXT DEFAULT ''")
+        if "is_forwarded" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN is_forwarded INTEGER DEFAULT 0")
+        if "view_once" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN view_once INTEGER DEFAULT 0")
+        if "view_once_opened" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN view_once_opened INTEGER DEFAULT 0")
+        if "link_preview_json" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN link_preview_json TEXT DEFAULT ''")
     # Backfill missing 8-digit UIDs for existing accounts
     missing_uid_rows = conn.execute("SELECT id FROM users WHERE uid IS NULL OR uid = ''").fetchall()
     for r in missing_uid_rows:
@@ -683,7 +777,11 @@ def get_user_by_token(token: str):
     conn = _DB()
     conn.execute(
         """
-        SELECT u.id, u.username, u.display_name, COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio, COALESCE(u.avatar_data, '') AS avatar_data
+        SELECT u.id, u.username, u.display_name, COALESCE(u.uid, '') AS uid,
+               COALESCE(u.bio, '') AS bio, COALESCE(u.avatar_data, '') AS avatar_data,
+               COALESCE(u.mood_text, '') AS mood_text,
+               COALESCE(u.hide_last_seen, 0) AS hide_last_seen,
+               COALESCE(u.disable_read_receipts, 0) AS disable_read_receipts
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token = ?
@@ -868,11 +966,21 @@ def get_friends(user_id: str):
         """
         SELECT f.friend_user_id AS friend_id, f.dm_room_code, u.username, u.username AS display_name,
                COALESCE(u.uid, '') AS uid, COALESCE(u.bio, '') AS bio,
-               COALESCE(u.avatar_data, '') AS avatar_data, COALESCE(u.public_key, '') AS public_key
+               COALESCE(u.avatar_data, '') AS avatar_data, COALESCE(u.public_key, '') AS public_key,
+               COALESCE(u.mood_text, '') AS mood_text,
+               CASE WHEN COALESCE(u.hide_last_seen, 0) = 1 THEN 0 ELSE COALESCE(u.is_online, 0) END AS is_online,
+               CASE WHEN COALESCE(u.hide_last_seen, 0) = 1 THEN '' ELSE COALESCE(u.last_seen_at, '') END AS last_seen_at,
+               COALESCE(f.is_pinned, 0) AS is_pinned,
+               COALESCE(f.is_archived, 0) AS is_archived,
+               COALESCE(f.is_muted, 0) AS is_muted,
+               COALESCE(f.is_locked, 0) AS is_locked,
+               COALESCE(r.pinned_message_id, '') AS pinned_message_id,
+               COALESCE(r.pinned_preview, '') AS pinned_preview
         FROM friends f
         JOIN users u ON u.id = f.friend_user_id
+        LEFT JOIN rooms r ON r.code = f.dm_room_code
         WHERE f.user_id = ?
-        ORDER BY u.username ASC
+        ORDER BY COALESCE(f.is_pinned, 0) DESC, u.username ASC
         """,
         (user_id,),
     )
@@ -1097,10 +1205,15 @@ def save_message(
     video_url: str = "",
     video_thumb: str = "",
     video_duration_ms: int = 0,
+    is_forwarded: bool = False,
+    view_once: bool = False,
+    link_preview_json: str = "",
 ):
     conn = _DB()
     now = _now_iso()
     code_u = room_code.upper()
+    fwd_int = 1 if is_forwarded else 0
+    vo_int = 1 if view_once else 0
     if USE_PG:
         conn.execute(
             """
@@ -1108,9 +1221,10 @@ def save_message(
                 room_code, sender_id, sender_name, content, image_data, created_at,
                 reactions_json, reply_to_id, reply_to_sender, reply_to_preview,
                 audio_data, audio_duration_ms, audio_waveform,
-                video_url, video_thumb, video_duration_ms
+                video_url, video_thumb, video_duration_ms,
+                is_forwarded, view_once, link_preview_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *
             """,
             (
@@ -1129,6 +1243,9 @@ def save_message(
                 video_url,
                 video_thumb,
                 int(video_duration_ms or 0),
+                fwd_int,
+                vo_int,
+                link_preview_json,
             ),
         )
         row = conn.cur.fetchone()
@@ -1139,9 +1256,10 @@ def save_message(
                 room_code, sender_id, sender_name, content, image_data, created_at,
                 reactions_json, reply_to_id, reply_to_sender, reply_to_preview,
                 audio_data, audio_duration_ms, audio_waveform,
-                video_url, video_thumb, video_duration_ms
+                video_url, video_thumb, video_duration_ms,
+                is_forwarded, view_once, link_preview_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code_u,
@@ -1159,6 +1277,9 @@ def save_message(
                 video_url,
                 video_thumb,
                 int(video_duration_ms or 0),
+                fwd_int,
+                vo_int,
+                link_preview_json,
             ),
         )
         msg_id = conn.cur.lastrowid
@@ -1174,13 +1295,18 @@ def save_message(
     return res
 
 
-def mark_room_messages_seen(room_code: str, reader_id: str):
+def mark_room_messages_seen(room_code: str, reader_id: str) -> bool:
     rid = (reader_id or "").strip()
     code_u = (room_code or "").strip().upper()
     if not rid or not code_u:
-        return
+        return False
     conn = _DB()
     try:
+        if not rid.startswith("anon_"):
+            conn.execute("SELECT COALESCE(disable_read_receipts, 0) AS dis FROM users WHERE id = ?", (rid,))
+            u_row = conn.cur.fetchone()
+            if u_row and u_row["dis"]:
+                return False
         conn.execute(
             "SELECT id, sender_id, COALESCE(seen_by, '') AS seen_by FROM messages WHERE room_code = ? AND sender_id != ?",
             (code_u, rid),
@@ -1198,6 +1324,7 @@ def mark_room_messages_seen(room_code: str, reader_id: str):
                 updated_any = True
         if updated_any:
             conn.commit()
+        return True
     finally:
         conn.close()
 
@@ -1582,6 +1709,19 @@ def get_dm_recipient_ids(sender_id: str, dm_room_code: str) -> list[str]:
 
 def can_access_room(user_id: str, room_code: str) -> bool:
     code_u = (room_code or "").strip().upper()
+    if code_u.startswith("GRP-"):
+        uid = (user_id or "").strip()
+        if not uid:
+            return False
+        conn = _DB()
+        try:
+            conn.execute(
+                "SELECT 1 FROM group_members WHERE group_code = ? AND user_id = ? LIMIT 1",
+                (code_u, uid),
+            )
+            return bool(conn.cur.fetchone())
+        finally:
+            conn.close()
     if not code_u.startswith("DM-"):
         return True
     uid = (user_id or "").strip()
@@ -1602,5 +1742,484 @@ def can_access_room(user_id: str, room_code: str) -> bool:
         if conn.cur.fetchone():
             return True
         return False
+    finally:
+        conn.close()
+
+
+def set_user_presence(user_id: str, is_online: bool):
+    uid = (user_id or "").strip()
+    if not uid:
+        return
+    now = _now_iso()
+    conn = _DB()
+    try:
+        conn.execute(
+            "UPDATE users SET is_online = ?, last_seen_at = ? WHERE id = ?",
+            (1 if is_online else 0, now, uid),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def update_user_privacy_mood(
+    user_id: str,
+    mood_text: str | None = None,
+    hide_last_seen: bool | None = None,
+    disable_read_receipts: bool | None = None,
+):
+    uid = (user_id or "").strip()
+    if not uid:
+        return None
+    conn = _DB()
+    try:
+        conn.execute(
+            "SELECT COALESCE(mood_text, '') AS mood_text, COALESCE(hide_last_seen, 0) AS hide_last_seen, COALESCE(disable_read_receipts, 0) AS disable_read_receipts FROM users WHERE id = ?",
+            (uid,),
+        )
+        cur_row = conn.cur.fetchone()
+        if not cur_row:
+            return None
+        new_mood = (mood_text if mood_text is not None else cur_row["mood_text"]).strip()[:36]
+        new_hide = (1 if hide_last_seen else 0) if hide_last_seen is not None else cur_row["hide_last_seen"]
+        new_dis = (1 if disable_read_receipts else 0) if disable_read_receipts is not None else cur_row["disable_read_receipts"]
+        conn.execute(
+            "UPDATE users SET mood_text = ?, hide_last_seen = ?, disable_read_receipts = ? WHERE id = ?",
+            (new_mood, new_hide, new_dis, uid),
+        )
+        conn.commit()
+        return {"mood_text": new_mood, "hide_last_seen": new_hide, "disable_read_receipts": new_dis}
+    finally:
+        conn.close()
+
+
+def update_friend_chat_prefs(
+    user_id: str,
+    friend_id: str,
+    is_pinned: bool | None = None,
+    is_archived: bool | None = None,
+    is_muted: bool | None = None,
+    is_locked: bool | None = None,
+):
+    uid = (user_id or "").strip()
+    fid = (friend_id or "").strip()
+    if not uid or not fid:
+        return None, "Invalid chat"
+    conn = _DB()
+    try:
+        conn.execute(
+            "SELECT COALESCE(is_pinned, 0) AS is_pinned, COALESCE(is_archived, 0) AS is_archived, COALESCE(is_muted, 0) AS is_muted, COALESCE(is_locked, 0) AS is_locked FROM friends WHERE user_id = ? AND friend_user_id = ?",
+            (uid, fid),
+        )
+        row = conn.cur.fetchone()
+        if not row:
+            return None, "Chat not found"
+        pin_v = (1 if is_pinned else 0) if is_pinned is not None else row["is_pinned"]
+        if is_pinned is True and row["is_pinned"] == 0:
+            conn.execute("SELECT COUNT(*) AS cnt FROM friends WHERE user_id = ? AND COALESCE(is_pinned, 0) = 1", (uid,))
+            cnt_row = conn.cur.fetchone()
+            if cnt_row and int(cnt_row["cnt"]) >= 3:
+                return None, "You can pin up to 3 favorite chats"
+        arch_v = (1 if is_archived else 0) if is_archived is not None else row["is_archived"]
+        mute_v = (1 if is_muted else 0) if is_muted is not None else row["is_muted"]
+        lock_v = (1 if is_locked else 0) if is_locked is not None else row["is_locked"]
+        conn.execute(
+            "UPDATE friends SET is_pinned = ?, is_archived = ?, is_muted = ?, is_locked = ? WHERE user_id = ? AND friend_user_id = ?",
+            (pin_v, arch_v, mute_v, lock_v, uid, fid),
+        )
+        conn.commit()
+        return {"is_pinned": pin_v, "is_archived": arch_v, "is_muted": mute_v, "is_locked": lock_v}, None
+    finally:
+        conn.close()
+
+
+def edit_message(message_id: str, actor_id: str, new_content: str):
+    mid_raw = str(message_id or "").strip()
+    aid = str(actor_id or "").strip()
+    txt = (new_content or "").strip()
+    if not mid_raw or not aid or not txt or len(txt) > 5000:
+        return None, "Invalid message edit"
+    try:
+        mid_int = int(mid_raw)
+    except ValueError:
+        return None, "Invalid message ID"
+    conn = _DB()
+    try:
+        conn.execute("SELECT * FROM messages WHERE id = ?", (mid_int,))
+        row = conn.cur.fetchone()
+        if not row:
+            return None, "Message not found"
+        msg = dict(row)
+        if str(msg.get("sender_id") or "") != aid:
+            return None, "You can only edit your own messages"
+        if msg.get("deleted_for_all"):
+            return None, "Message was deleted"
+        try:
+            created = datetime.fromisoformat(str(msg["created_at"]).replace("Z", "+00:00"))
+            if (_now() - created).total_seconds() > 900:
+                return None, "Messages can only be edited within 15 minutes"
+        except Exception:
+            pass
+        edited_at = _now_iso()
+        conn.execute(
+            "UPDATE messages SET content = ?, edited_at = ? WHERE id = ?",
+            (txt, edited_at, mid_int),
+        )
+        conn.commit()
+        return {"id": str(mid_int), "room_code": msg["room_code"], "content": txt, "edited_at": edited_at}, None
+    finally:
+        conn.close()
+
+
+def open_view_once_message(message_id: str, actor_id: str):
+    mid_raw = str(message_id or "").strip()
+    aid = str(actor_id or "").strip()
+    try:
+        mid_int = int(mid_raw)
+    except ValueError:
+        return None, "Invalid message ID"
+    conn = _DB()
+    try:
+        conn.execute("SELECT * FROM messages WHERE id = ?", (mid_int,))
+        row = conn.cur.fetchone()
+        if not row:
+            return None, "Message not found"
+        msg = dict(row)
+        if not msg.get("view_once"):
+            return None, "Not a view-once message"
+        if str(msg.get("sender_id") or "") == aid:
+            return {"id": str(mid_int), "room_code": msg["room_code"], "already": bool(msg.get("view_once_opened"))}, None
+        conn.execute(
+            "UPDATE messages SET image_data = '', audio_data = '', audio_waveform = '', video_url = '', video_thumb = '', view_once_opened = 1 WHERE id = ?",
+            (mid_int,),
+        )
+        conn.commit()
+        return {"id": str(mid_int), "room_code": msg["room_code"], "view_once_opened": 1}, None
+    finally:
+        conn.close()
+
+
+def set_room_pinned_message(room_code: str, message_id: str, preview: str):
+    code_u = (room_code or "").strip().upper()
+    mid = (message_id or "").strip()[:64]
+    prev = (preview or "").strip()[:140]
+    conn = _DB()
+    try:
+        if code_u.startswith("GRP-"):
+            conn.execute(
+                "UPDATE groups SET pinned_message_id = ?, pinned_preview = ? WHERE code = ?",
+                (mid, prev, code_u),
+            )
+        else:
+            ensure_room(code_u, code_u, is_anonymous=not code_u.startswith("DM-"))
+            conn.execute(
+                "UPDATE rooms SET pinned_message_id = ?, pinned_preview = ? WHERE code = ?",
+                (mid, prev, code_u),
+            )
+        conn.commit()
+        return {"room_code": code_u, "pinned_message_id": mid, "pinned_preview": prev}
+    finally:
+        conn.close()
+
+
+def create_group(creator_id: str, name: str, member_handles: list[str] | None = None, avatar_data: str = ""):
+    clean_name = (name or "").strip()[:48]
+    if len(clean_name) < 2:
+        return None, "Group name must be at least 2 characters"
+    code = "GRP-" + secrets.token_hex(3).upper()
+    now = _now_iso()
+    conn = _DB()
+    try:
+        conn.execute(
+            "INSERT INTO groups (code, name, description, avatar_data, created_by, created_at) VALUES (?, ?, '', ?, ?, ?)",
+            (code, clean_name, (avatar_data or "").strip(), creator_id, now),
+        )
+        conn.execute(
+            "INSERT INTO group_members (group_code, user_id, role, joined_at) VALUES (?, ?, 'admin', ?)",
+            (code, creator_id, now),
+        )
+        for handle in (member_handles or []):
+            h = (handle or "").strip().lstrip("@")
+            if not h:
+                continue
+            conn.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR uid = ?", (h, h))
+            u = conn.cur.fetchone()
+            if u and u["id"] != creator_id:
+                if USE_PG:
+                    conn.execute(
+                        "INSERT INTO group_members (group_code, user_id, role, joined_at) VALUES (?, ?, 'member', ?) ON CONFLICT DO NOTHING",
+                        (code, u["id"], now),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO group_members (group_code, user_id, role, joined_at) VALUES (?, ?, 'member', ?)",
+                        (code, u["id"], now),
+                    )
+        conn.execute(
+            "INSERT INTO rooms (code, name, is_anonymous, created_by, created_at) VALUES (?, ?, 0, ?, ?)",
+            (code, clean_name, creator_id, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_group_details(code, creator_id), None
+
+
+def get_user_groups(user_id: str):
+    conn = _DB()
+    try:
+        conn.execute(
+            """
+            SELECT g.code, g.name, COALESCE(g.description, '') AS description,
+                   COALESCE(g.avatar_data, '') AS avatar_data, g.created_by,
+                   COALESCE(g.pinned_message_id, '') AS pinned_message_id,
+                   COALESCE(g.pinned_preview, '') AS pinned_preview,
+                   gm.role,
+                   (SELECT COUNT(*) FROM group_members gm2 WHERE gm2.group_code = g.code) AS member_count
+            FROM groups g
+            JOIN group_members gm ON gm.group_code = g.code
+            WHERE gm.user_id = ?
+            ORDER BY g.created_at DESC
+            """,
+            (user_id,),
+        )
+        return [dict(r) for r in conn.cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_group_details(group_code: str, requester_id: str):
+    code_u = (group_code or "").strip().upper()
+    conn = _DB()
+    try:
+        conn.execute("SELECT 1 FROM group_members WHERE group_code = ? AND user_id = ?", (code_u, requester_id))
+        if not conn.cur.fetchone():
+            return None
+        conn.execute("SELECT * FROM groups WHERE code = ?", (code_u,))
+        g = conn.cur.fetchone()
+        if not g:
+            return None
+        conn.execute(
+            """
+            SELECT u.id AS user_id, u.username, u.display_name, COALESCE(u.uid, '') AS uid,
+                   COALESCE(u.avatar_data, '') AS avatar_data, gm.role
+            FROM group_members gm
+            JOIN users u ON u.id = gm.user_id
+            WHERE gm.group_code = ?
+            ORDER BY CASE WHEN gm.role = 'admin' THEN 0 ELSE 1 END, u.username ASC
+            """,
+            (code_u,),
+        )
+        members = [dict(r) for r in conn.cur.fetchall()]
+        out = dict(g)
+        out["members"] = members
+        out["member_count"] = len(members)
+        return out
+    finally:
+        conn.close()
+
+
+def add_group_member(group_code: str, actor_id: str, handle_or_uid: str):
+    code_u = (group_code or "").strip().upper()
+    h = (handle_or_uid or "").strip().lstrip("@")
+    conn = _DB()
+    try:
+        conn.execute("SELECT role FROM group_members WHERE group_code = ? AND user_id = ?", (code_u, actor_id))
+        me = conn.cur.fetchone()
+        if not me or me["role"] != "admin":
+            return None, "Only group admins can add members"
+        conn.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR uid = ?", (h, h))
+        u = conn.cur.fetchone()
+        if not u:
+            return None, f"No account found for @{h}"
+        now = _now_iso()
+        if USE_PG:
+            conn.execute(
+                "INSERT INTO group_members (group_code, user_id, role, joined_at) VALUES (?, ?, 'member', ?) ON CONFLICT DO NOTHING",
+                (code_u, u["id"], now),
+            )
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO group_members (group_code, user_id, role, joined_at) VALUES (?, ?, 'member', ?)",
+                (code_u, u["id"], now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_group_details(code_u, actor_id), None
+
+
+def join_group_by_code(group_code: str, user_id: str):
+    code_u = (group_code or "").strip().upper()
+    conn = _DB()
+    try:
+        conn.execute("SELECT code FROM groups WHERE code = ?", (code_u,))
+        if not conn.cur.fetchone():
+            return None, "No group found for that invite code"
+        now = _now_iso()
+        if USE_PG:
+            conn.execute(
+                "INSERT INTO group_members (group_code, user_id, role, joined_at) VALUES (?, ?, 'member', ?) ON CONFLICT DO NOTHING",
+                (code_u, user_id, now),
+            )
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO group_members (group_code, user_id, role, joined_at) VALUES (?, ?, 'member', ?)",
+                (code_u, user_id, now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_group_details(code_u, user_id), None
+
+
+def remove_group_member(group_code: str, actor_id: str, target_user_id: str):
+    code_u = (group_code or "").strip().upper()
+    conn = _DB()
+    try:
+        conn.execute("SELECT role FROM group_members WHERE group_code = ? AND user_id = ?", (code_u, actor_id))
+        me = conn.cur.fetchone()
+        if not me:
+            return None, "Not a group member"
+        if actor_id != target_user_id and me["role"] != "admin":
+            return None, "Only admins can remove other members"
+        conn.execute("DELETE FROM group_members WHERE group_code = ? AND user_id = ?", (code_u, target_user_id))
+        conn.commit()
+        return {"removed": target_user_id, "group_code": code_u}, None
+    finally:
+        conn.close()
+
+
+def get_group_recipient_ids(sender_id: str, group_code: str) -> list[str]:
+    code_u = (group_code or "").strip().upper()
+    conn = _DB()
+    try:
+        conn.execute(
+            "SELECT user_id FROM group_members WHERE group_code = ? AND user_id != ?",
+            (code_u, sender_id),
+        )
+        return [r["user_id"] for r in conn.cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_group_name(group_code: str) -> str:
+    code_u = (group_code or "").strip().upper()
+    conn = _DB()
+    try:
+        conn.execute("SELECT name FROM groups WHERE code = ?", (code_u,))
+        row = conn.cur.fetchone()
+        return (row["name"] or code_u) if row else code_u
+    finally:
+        conn.close()
+
+
+def create_story(user_id: str, media_data: str = "", caption: str = "", bg_style: str = "obsidian"):
+    cap = (caption or "").strip()[:240]
+    med = (media_data or "").strip()
+    if not cap and not med:
+        return None, "Add a photo or text for your story"
+    if len(med) > 4_000_000:
+        return None, "Story image is too large"
+    conn = _DB()
+    try:
+        conn.execute("SELECT username, display_name, COALESCE(avatar_data, '') AS avatar_data FROM users WHERE id = ?", (user_id,))
+        u = conn.cur.fetchone()
+        if not u:
+            return None, "User not found"
+        now = _now()
+        now_iso = now.isoformat()
+        exp_iso = (now + timedelta(hours=24)).isoformat()
+        sid = f"st_{secrets.token_hex(8)}"
+        conn.execute(
+            """
+            INSERT INTO stories (id, user_id, username, display_name, avatar_data, media_data, caption, bg_style, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sid, user_id, u["username"], u["display_name"], u["avatar_data"], med, cap, bg_style[:24] or "obsidian", now_iso, exp_iso),
+        )
+        conn.commit()
+        return {
+            "id": sid,
+            "user_id": user_id,
+            "username": u["username"],
+            "display_name": u["display_name"],
+            "avatar_data": u["avatar_data"],
+            "media_data": med,
+            "caption": cap,
+            "bg_style": bg_style[:24] or "obsidian",
+            "created_at": now_iso,
+            "expires_at": exp_iso,
+            "views_count": 0,
+            "seen_by_me": True,
+            "viewers": [],
+        }, None
+    finally:
+        conn.close()
+
+
+def get_active_stories(viewer_id: str):
+    now_iso = _now_iso()
+    conn = _DB()
+    try:
+        conn.execute("DELETE FROM stories WHERE expires_at <= ?", (now_iso,))
+        conn.execute("SELECT friend_user_id FROM friends WHERE user_id = ?", (viewer_id,))
+        allowed_ids = [viewer_id] + [r["friend_user_id"] for r in conn.cur.fetchall()]
+        placeholders = ",".join(["?"] * len(allowed_ids))
+        conn.execute(
+            f"""
+            SELECT s.*,
+                   (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id) AS views_count,
+                   (SELECT COUNT(*) FROM story_views sv2 WHERE sv2.story_id = s.id AND sv2.viewer_id = ?) AS seen_flag
+            FROM stories s
+            WHERE s.user_id IN ({placeholders}) AND s.expires_at > ?
+            ORDER BY s.created_at DESC
+            """,
+            tuple([viewer_id] + allowed_ids + [now_iso]),
+        )
+        rows = [dict(r) for r in conn.cur.fetchall()]
+        for item in rows:
+            item["seen_by_me"] = bool(item.pop("seen_flag", 0)) or item["user_id"] == viewer_id
+            if item["user_id"] == viewer_id:
+                conn.execute(
+                    "SELECT viewer_id, viewer_name, viewed_at FROM story_views WHERE story_id = ? ORDER BY viewed_at DESC",
+                    (item["id"],),
+                )
+                item["viewers"] = [dict(v) for v in conn.cur.fetchall()]
+            else:
+                item["viewers"] = []
+        conn.commit()
+        return rows
+    finally:
+        conn.close()
+
+
+def mark_story_viewed(story_id: str, viewer_id: str, viewer_name: str):
+    now = _now_iso()
+    conn = _DB()
+    try:
+        if USE_PG:
+            conn.execute(
+                "INSERT INTO story_views (story_id, viewer_id, viewer_name, viewed_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (story_id, viewer_id, viewer_name, now),
+            )
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO story_views (story_id, viewer_id, viewer_name, viewed_at) VALUES (?, ?, ?, ?)",
+                (story_id, viewer_id, viewer_name, now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_story(story_id: str, user_id: str) -> bool:
+    conn = _DB()
+    try:
+        conn.execute("DELETE FROM story_views WHERE story_id = ?", (story_id,))
+        conn.execute("DELETE FROM stories WHERE id = ? AND user_id = ?", (story_id, user_id))
+        deleted = conn.cur.rowcount > 0
+        conn.commit()
+        return deleted
     finally:
         conn.close()

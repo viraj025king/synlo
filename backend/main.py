@@ -1,10 +1,16 @@
 ﻿import asyncio
 import datetime
+import html
+import ipaddress
 import json
 import os
 import random
+import re
 import secrets
+import socket
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -73,6 +79,48 @@ class FcmTokenRequest(BaseModel):
 
 class UserKeyRequest(BaseModel):
     public_key: str = ""
+
+
+class PrivacyMoodRequest(BaseModel):
+    mood_text: Optional[str] = None
+    hide_last_seen: Optional[bool] = None
+    disable_read_receipts: Optional[bool] = None
+
+
+class FriendChatPrefsRequest(BaseModel):
+    is_pinned: Optional[bool] = None
+    is_archived: Optional[bool] = None
+    is_muted: Optional[bool] = None
+    is_locked: Optional[bool] = None
+
+
+class EditMessageRequest(BaseModel):
+    content: str = ""
+
+
+class PinRoomMessageRequest(BaseModel):
+    message_id: str = ""
+    preview: str = ""
+
+
+class CreateGroupRequest(BaseModel):
+    name: str = ""
+    member_handles: List[str] = []
+    avatar_data: str = ""
+
+
+class GroupMemberRequest(BaseModel):
+    handle: str = ""
+
+
+class JoinGroupRequest(BaseModel):
+    code: str = ""
+
+
+class CreateStoryRequest(BaseModel):
+    media_data: str = ""
+    caption: str = ""
+    bg_style: str = "obsidian"
 
 
 _firebase_ready = False
@@ -278,6 +326,7 @@ def register_verify(req: RegisterVerifyRequest):
         "token": res["token"],
         "user": res["user"],
         "friends": db.get_friends(uid),
+        "groups": db.get_user_groups(uid),
         "unseen": db.get_unseen_requests(uid),
     }
 
@@ -292,6 +341,7 @@ def login(req: LoginRequest):
         "token": res["token"],
         "user": res["user"],
         "friends": db.get_friends(uid),
+        "groups": db.get_user_groups(uid),
         "unseen": db.get_unseen_requests(uid),
     }
 
@@ -307,6 +357,7 @@ def me(
     return {
         "user": user,
         "friends": db.get_friends(user["id"]),
+        "groups": db.get_user_groups(user["id"]),
         "unseen": db.get_unseen_requests(user["id"]),
     }
 
@@ -337,6 +388,179 @@ def update_profile(req: ProfileUpdateRequest, authorization: Optional[str] = Hea
     if err:
         raise HTTPException(status_code=400, detail=err)
     return {"user": updated}
+
+
+@app.post("/api/profile/privacy")
+def update_privacy_mood(req: PrivacyMoodRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    res = db.update_user_privacy_mood(
+        user["id"],
+        mood_text=req.mood_text,
+        hide_last_seen=req.hide_last_seen,
+        disable_read_receipts=req.disable_read_receipts,
+    )
+    if not res:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"privacy": res}
+
+
+@app.post("/api/friends/{friend_id}/chat-prefs")
+def update_friend_chat_prefs_endpoint(
+    friend_id: str,
+    req: FriendChatPrefsRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    res, err = db.update_friend_chat_prefs(
+        user["id"],
+        friend_id,
+        is_pinned=req.is_pinned,
+        is_archived=req.is_archived,
+        is_muted=req.is_muted,
+        is_locked=req.is_locked,
+    )
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"prefs": res}
+
+
+@app.post("/api/groups")
+def create_group_endpoint(req: CreateGroupRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    grp, err = db.create_group(user["id"], req.name, req.member_handles, req.avatar_data)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"group": grp, "groups": db.get_user_groups(user["id"])}
+
+
+@app.get("/api/groups/{group_code}")
+def get_group_details_endpoint(group_code: str, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    grp = db.get_group_details(group_code, user["id"])
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found or access denied")
+    return {"group": grp}
+
+
+@app.post("/api/groups/join")
+def join_group_endpoint(req: JoinGroupRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    grp, err = db.join_group_by_code(req.code, user["id"])
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"group": grp, "groups": db.get_user_groups(user["id"])}
+
+
+@app.post("/api/groups/{group_code}/members")
+def add_group_member_endpoint(
+    group_code: str,
+    req: GroupMemberRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    grp, err = db.add_group_member(group_code, user["id"], req.handle)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"group": grp}
+
+
+@app.delete("/api/groups/{group_code}/members/{member_id}")
+def remove_group_member_endpoint(
+    group_code: str,
+    member_id: str,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    res, err = db.remove_group_member(group_code, user["id"], member_id)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"ok": True, "result": res, "groups": db.get_user_groups(user["id"])}
+
+
+@app.get("/api/stories")
+def list_stories_endpoint(authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    return {"stories": db.get_active_stories(user["id"])}
+
+
+@app.post("/api/stories")
+def create_story_endpoint(req: CreateStoryRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    story, err = db.create_story(user["id"], req.media_data, req.caption, req.bg_style)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"story": story}
+
+
+@app.post("/api/stories/{story_id}/view")
+def view_story_endpoint(story_id: str, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    db.mark_story_viewed(story_id, user["id"], user["username"])
+    return {"ok": True}
+
+
+@app.delete("/api/stories/{story_id}")
+def delete_story_endpoint(story_id: str, authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    ok = db.delete_story(story_id, user["id"])
+    if not ok:
+        raise HTTPException(status_code=404, detail="Story not found")
+    return {"ok": True}
+
+
+def _fetch_link_preview_sync(raw_url: str):
+    parsed = urllib.parse.urlparse(raw_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    host = parsed.hostname or ""
+    if not host or host.lower() in ("localhost", "127.0.0.1", "0.0.0.0"):
+        return None
+    try:
+        ip_str = socket.gethostbyname(host)
+        ip_obj = ipaddress.ip_address(ip_str)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+            return None
+    except Exception:
+        return None
+    req = urllib.request.Request(
+        raw_url.strip(),
+        headers={"User-Agent": "Mozilla/5.0 SynloPreviewBot/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=2.2) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text/html" not in ctype:
+            return {"url": raw_url.strip(), "title": host, "description": "", "site_name": host}
+        chunk = resp.read(36_000).decode("utf-8", errors="ignore")
+
+    def _meta(prop: str) -> str:
+        pat = rf'<meta[^>]+(?:property|name)=["\']{re.escape(prop)}["\'][^>]+content=["\']([^"\']+)["\']'
+        m = re.search(pat, chunk, flags=re.IGNORECASE)
+        if not m:
+            pat2 = rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(prop)}["\']'
+            m = re.search(pat2, chunk, flags=re.IGNORECASE)
+        return html.unescape(m.group(1)).strip()[:180] if m else ""
+
+    title = _meta("og:title")
+    if not title:
+        mt = re.search(r"<title[^>]*>(.*?)</title>", chunk, flags=re.IGNORECASE | re.DOTALL)
+        if mt:
+            title = html.unescape(re.sub(r"\s+", " ", mt.group(1))).strip()[:140]
+    desc = _meta("og:description") or _meta("description")
+    site = _meta("og:site_name") or host
+    return {
+        "url": raw_url.strip(),
+        "title": title or host,
+        "description": desc,
+        "site_name": site,
+    }
+
+
+@app.get("/api/link-preview")
+async def link_preview_endpoint(url: str):
+    res = await asyncio.to_thread(lambda: _fetch_link_preview_sync(url))
+    if not res:
+        raise HTTPException(status_code=400, detail="Preview unavailable")
+    return res
 
 
 @app.post("/api/users/fcm-token")
@@ -405,10 +629,85 @@ def chat_history(room_code: str, authorization: str = Header(default=""), viewer
         u = db.get_user_by_token(tok)
         if u:
             resolved_viewer = u["id"]
-    if code.startswith("DM-") and not db.can_access_room(resolved_viewer, code):
+    if (code.startswith("DM-") or code.startswith("GRP-")) and not db.can_access_room(resolved_viewer, code):
         raise HTTPException(status_code=403, detail="Access denied")
     safe_limit = max(1, min(int(limit or 200), 300))
     return {"messages": db.get_messages(code, limit=safe_limit, viewer_id=resolved_viewer)}
+
+
+@app.post("/api/messages/{message_id}/edit")
+async def edit_message_endpoint(
+    message_id: str,
+    req: EditMessageRequest,
+    authorization: str = Header(default=""),
+):
+    tok = _extract_token(authorization)
+    u = db.get_user_by_token(tok)
+    if not u:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    res, err = db.edit_message(message_id, u["id"], req.content)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    await manager.broadcast(
+        res["room_code"],
+        {
+            "type": "message_edited",
+            "message_id": res["id"],
+            "room_code": res["room_code"],
+            "content": res["content"],
+            "edited_at": res["edited_at"],
+        },
+    )
+    return {"ok": True, "result": res}
+
+
+@app.post("/api/messages/{message_id}/view-once")
+async def open_view_once_endpoint(
+    message_id: str,
+    authorization: str = Header(default=""),
+):
+    tok = _extract_token(authorization)
+    u = db.get_user_by_token(tok)
+    if not u:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    res, err = db.open_view_once_message(message_id, u["id"])
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    await manager.broadcast(
+        res["room_code"],
+        {
+            "type": "view_once_opened",
+            "message_id": res["id"],
+            "room_code": res["room_code"],
+        },
+    )
+    return {"ok": True, "result": res}
+
+
+@app.post("/api/rooms/{room_code}/pin")
+async def pin_room_message_endpoint(
+    room_code: str,
+    req: PinRoomMessageRequest,
+    authorization: str = Header(default=""),
+):
+    tok = _extract_token(authorization)
+    u = db.get_user_by_token(tok)
+    if not u:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    code = room_code.strip().upper()
+    if (code.startswith("DM-") or code.startswith("GRP-")) and not db.can_access_room(u["id"], code):
+        raise HTTPException(status_code=403, detail="Access denied")
+    res = db.set_room_pinned_message(code, req.message_id, req.preview)
+    await manager.broadcast(
+        code,
+        {
+            "type": "room_pinned",
+            "room_code": res["room_code"],
+            "pinned_message_id": res["pinned_message_id"],
+            "pinned_preview": res["pinned_preview"],
+        },
+    )
+    return {"ok": True, "result": res}
 
 
 @app.post("/api/messages/{message_id}/delete")
@@ -500,6 +799,7 @@ async def ws_user_channel(websocket: WebSocket, user_id: str):
         await websocket.close(code=4001)
         return
     await manager.connect_user(user_id, websocket)
+    db.set_user_presence(user_id, True)
     try:
         while True:
             raw = await websocket.receive_text()
@@ -550,8 +850,12 @@ async def ws_user_channel(websocket: WebSocket, user_id: str):
                         )
     except WebSocketDisconnect:
         manager.disconnect_user(user_id, websocket)
+        if not manager.user_sockets.get(user_id):
+            db.set_user_presence(user_id, False)
     except Exception:
         manager.disconnect_user(user_id, websocket)
+        if not manager.user_sockets.get(user_id):
+            db.set_user_presence(user_id, False)
 
 
 @app.websocket("/ws/{room_code}")
@@ -560,7 +864,7 @@ async def ws_chat(websocket: WebSocket, room_code: str):
     token = websocket.query_params.get("token", "")
     user = db.get_user_by_token(token)
 
-    if code.startswith("DM-") and (not user or not db.can_access_room(user["id"], code)):
+    if (code.startswith("DM-") or code.startswith("GRP-")) and (not user or not db.can_access_room(user["id"], code)):
         await websocket.close(code=4003)
         return
 
@@ -574,8 +878,8 @@ async def ws_chat(websocket: WebSocket, room_code: str):
 
     await manager.connect(code, websocket, client_id, sender_name)
     if user:
-        db.mark_room_messages_seen(code, client_id)
-        await manager.broadcast(code, {"type": "read", "reader_id": client_id})
+        if db.mark_room_messages_seen(code, client_id):
+            await manager.broadcast(code, {"type": "read", "reader_id": client_id})
     try:
         while True:
             raw = await websocket.receive_text()
@@ -584,9 +888,8 @@ async def ws_chat(websocket: WebSocket, room_code: str):
 
             if msg_type in ("read", "seen"):
                 reader_id = str(data.get("reader_id") or data.get("user_id") or client_id or "").strip()
-                if reader_id:
-                    db.mark_room_messages_seen(code, reader_id)
-                await manager.broadcast(code, {"type": "read", "reader_id": reader_id})
+                if reader_id and db.mark_room_messages_seen(code, reader_id):
+                    await manager.broadcast(code, {"type": "read", "reader_id": reader_id})
                 continue
             if msg_type == "reaction":
                 message_id = str(data.get("message_id") or "").strip()
@@ -615,6 +918,9 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                 reply_to_id = str(data.get("reply_to_id") or "")[:64]
                 reply_to_sender = str(data.get("reply_to_sender") or "")[:64]
                 reply_to_preview = str(data.get("reply_to_preview") or "")[:160]
+                is_forwarded = bool(data.get("is_forwarded", False))
+                view_once = bool(data.get("view_once", False))
+                link_preview_json = str(data.get("link_preview_json") or "")[:1500]
                 msg_kind = str(data.get("msg_kind") or "").strip()
                 if not content and not image_data and not audio_data and not video_url:
                     continue
@@ -640,6 +946,9 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                     video_url=video_url,
                     video_thumb=video_thumb,
                     video_duration_ms=video_duration_ms,
+                    is_forwarded=is_forwarded,
+                    view_once=view_once,
+                    link_preview_json=link_preview_json,
                 )
                 if client_nonce:
                     saved["client_nonce"] = client_nonce
@@ -649,13 +958,18 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                     if c["client_id"] != client_id and not str(c["client_id"]).startswith("anon_")
                 ]
                 if active_other_readers:
+                    any_marked_seen = False
                     for reader_uid in active_other_readers:
-                        db.mark_room_messages_seen(code, reader_uid)
-                    saved["seen"] = True
-                    saved["status"] = "seen"
+                        if db.mark_room_messages_seen(code, reader_uid):
+                            any_marked_seen = True
+                    if any_marked_seen:
+                        saved["seen"] = True
+                        saved["status"] = "seen"
                 await manager.broadcast(code, {"type": "message", "message": saved})
-                if user and code.startswith("DM-"):
-                    if msg_kind == "voice" or audio_data:
+                if user and (code.startswith("DM-") or code.startswith("GRP-")):
+                    if view_once:
+                        preview_text = "View-once media"
+                    elif msg_kind == "voice" or audio_data:
                         preview_text = "Voice message"
                     elif msg_kind == "video" or video_url:
                         preview_text = "Sent a video"
@@ -663,7 +977,13 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                         preview_text = "New message"
                     else:
                         preview_text = content if content else "Sent a photo"
-                    for rec_id in db.get_dm_recipient_ids(client_id, code):
+                    recipients = (
+                        db.get_dm_recipient_ids(client_id, code)
+                        if code.startswith("DM-")
+                        else db.get_group_recipient_ids(client_id, code)
+                    )
+                    notif_title = sender_name if code.startswith("DM-") else f"{sender_name} • {db.get_group_name(code)}"
+                    for rec_id in recipients:
                         if not manager.is_user_in_room(code, rec_id):
                             await manager.send_to_user(
                                 rec_id,
@@ -673,7 +993,7 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                                     "message_id": str(saved.get("id", "")),
                                     "created_at": str(saved.get("created_at", "")),
                                     "sender_id": client_id,
-                                    "sender_name": sender_name,
+                                    "sender_name": notif_title,
                                     "preview": preview_text[:140],
                                 },
                             )
@@ -685,7 +1005,7 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                                         "room_code": code,
                                         "message_id": str(saved.get("id", "")),
                                         "senderId": client_id,
-                                        "senderName": sender_name,
+                                        "senderName": notif_title,
                                         "preview": preview_text[:140],
                                         "timestamp": str(saved.get("created_at", "")),
                                     },

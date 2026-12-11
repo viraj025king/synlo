@@ -607,3 +607,156 @@ fun TimerIcon(tint: Color = SynloTheme.colors.textSecondary, size: Dp = 16.dp) {
         drawLine(tint, Offset(w * 0.50f, h * 0.56f), Offset(w * 0.64f, h * 0.56f), sw, StrokeCap.Round)
     }
 }
+
+@Composable
+fun PinIcon(tint: Color = SynloTheme.colors.accentTertiary, size: Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.7.dp.toPx()
+        val head = Path().apply {
+            moveTo(w * 0.32f, h * 0.16f)
+            lineTo(w * 0.68f, h * 0.16f)
+            lineTo(w * 0.62f, h * 0.48f)
+            lineTo(w * 0.78f, h * 0.60f)
+            lineTo(w * 0.22f, h * 0.60f)
+            lineTo(w * 0.38f, h * 0.48f)
+            close()
+        }
+        drawPath(head, color = tint, style = Stroke(width = sw, join = StrokeJoin.Round))
+        drawLine(tint, Offset(w * 0.50f, h * 0.60f), Offset(w * 0.50f, h * 0.90f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun EditIcon(tint: Color = SynloTheme.colors.textPrimary, size: Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.75.dp.toPx()
+        val pen = Path().apply {
+            moveTo(w * 0.18f, h * 0.82f)
+            lineTo(w * 0.24f, h * 0.60f)
+            lineTo(w * 0.68f, h * 0.16f)
+            lineTo(w * 0.84f, h * 0.32f)
+            lineTo(w * 0.40f, h * 0.76f)
+            close()
+        }
+        drawPath(pen, color = tint, style = Stroke(width = sw, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun ForwardIcon(tint: Color = SynloTheme.colors.textPrimary, size: Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.9.dp.toPx()
+        val arrow = Path().apply {
+            moveTo(w * 0.58f, h * 0.22f)
+            lineTo(w * 0.84f, h * 0.46f)
+            lineTo(w * 0.58f, h * 0.70f)
+        }
+        drawPath(arrow, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val curve = Path().apply {
+            moveTo(w * 0.82f, h * 0.46f)
+            lineTo(w * 0.40f, h * 0.46f)
+            quadraticTo(w * 0.16f, h * 0.46f, w * 0.16f, h * 0.78f)
+        }
+        drawPath(curve, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+fun QrCodeIcon(tint: Color = SynloTheme.colors.accentTertiary, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.65.dp.toPx()
+        drawRect(tint, Offset(w * 0.14f, h * 0.14f), Size(w * 0.28f, h * 0.28f), style = Stroke(sw))
+        drawRect(tint, Offset(w * 0.58f, h * 0.14f), Size(w * 0.28f, h * 0.28f), style = Stroke(sw))
+        drawRect(tint, Offset(w * 0.14f, h * 0.58f), Size(w * 0.28f, h * 0.28f), style = Stroke(sw))
+        drawRect(tint, Offset(w * 0.58f, h * 0.58f), Size(w * 0.12f, h * 0.12f))
+        drawRect(tint, Offset(w * 0.74f, h * 0.74f), Size(w * 0.12f, h * 0.12f))
+    }
+}
+
+@Composable
+fun GroupIcon(tint: Color = SynloTheme.colors.textPrimary, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.75.dp.toPx()
+        drawCircle(tint, radius = this.size.minDimension * 0.16f, center = Offset(w * 0.38f, h * 0.34f), style = Stroke(sw))
+        drawCircle(tint, radius = this.size.minDimension * 0.13f, center = Offset(w * 0.68f, h * 0.37f), style = Stroke(sw))
+        val arc1 = Path().apply {
+            moveTo(w * 0.14f, h * 0.80f)
+            quadraticTo(w * 0.38f, h * 0.55f, w * 0.62f, h * 0.80f)
+        }
+        drawPath(arc1, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round))
+        val arc2 = Path().apply {
+            moveTo(w * 0.56f, h * 0.78f)
+            quadraticTo(w * 0.70f, h * 0.58f, w * 0.86f, h * 0.78f)
+        }
+        drawPath(arc2, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+fun EyeIcon(tint: Color = SynloTheme.colors.accentTertiary, size: Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.7.dp.toPx()
+        val p = Path().apply {
+            moveTo(w * 0.10f, h * 0.50f)
+            quadraticTo(w * 0.50f, h * 0.16f, w * 0.90f, h * 0.50f)
+            quadraticTo(w * 0.50f, h * 0.84f, w * 0.10f, h * 0.50f)
+            close()
+        }
+        drawPath(p, color = tint, style = Stroke(width = sw, join = StrokeJoin.Round))
+        drawCircle(tint, radius = this.size.minDimension * 0.13f, center = Offset(w * 0.50f, h * 0.50f))
+    }
+}
+
+@Composable
+fun BellOffIcon(tint: Color = SynloTheme.colors.textMuted, size: Dp = 14.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.65.dp.toPx()
+        val bell = Path().apply {
+            moveTo(w * 0.24f, h * 0.66f)
+            lineTo(w * 0.76f, h * 0.66f)
+            lineTo(w * 0.68f, h * 0.34f)
+            quadraticTo(w * 0.50f, h * 0.14f, w * 0.32f, h * 0.34f)
+            close()
+        }
+        drawPath(bell, color = tint, style = Stroke(width = sw, join = StrokeJoin.Round))
+        drawLine(tint, Offset(w * 0.16f, h * 0.16f), Offset(w * 0.84f, h * 0.84f), 1.9.dp.toPx(), StrokeCap.Round)
+    }
+}
+
+@Composable
+fun ArchiveIcon(tint: Color = SynloTheme.colors.textSecondary, size: Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.7.dp.toPx()
+        drawRoundRect(tint, Offset(w * 0.14f, h * 0.16f), Size(w * 0.72f, h * 0.20f), CornerRadius(3f, 3f), style = Stroke(sw))
+        drawRoundRect(tint, Offset(w * 0.18f, h * 0.36f), Size(w * 0.64f, h * 0.48f), CornerRadius(3f, 3f), style = Stroke(sw))
+        drawLine(tint, Offset(w * 0.38f, h * 0.56f), Offset(w * 0.62f, h * 0.56f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun FingerprintIcon(tint: Color = SynloTheme.colors.accentTertiary, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.6.dp.toPx()
+        drawArc(tint, 200f, 140f, false, Offset(w * 0.16f, h * 0.14f), Size(w * 0.68f, h * 0.72f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawArc(tint, 195f, 165f, false, Offset(w * 0.28f, h * 0.26f), Size(w * 0.44f, h * 0.52f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawLine(tint, Offset(w * 0.50f, h * 0.42f), Offset(w * 0.50f, h * 0.84f), sw, StrokeCap.Round)
+    }
+}

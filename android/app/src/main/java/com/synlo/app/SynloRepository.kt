@@ -87,6 +87,11 @@ class SynloRepository private constructor(private val appContext: Context) {
             a.videoThumb == b.videoThumb &&
             a.videoDurationMs == b.videoDurationMs &&
             a.textExpired == b.textExpired &&
+            a.editedAt == b.editedAt &&
+            a.isForwarded == b.isForwarded &&
+            a.viewOnce == b.viewOnce &&
+            a.viewOnceOpened == b.viewOnceOpened &&
+            a.linkPreviewJson == b.linkPreviewJson &&
             a.replyToId == b.replyToId &&
             a.replyToPreview == b.replyToPreview
     }
@@ -171,11 +176,80 @@ class SynloRepository private constructor(private val appContext: Context) {
                 unreadCount = unreadCount,
                 isAnon = false,
                 isUnseen = false,
-                peerPublicKey = f.publicKey.ifBlank { existingConv?.peerPublicKey.orEmpty() }
+                peerPublicKey = f.publicKey.ifBlank { existingConv?.peerPublicKey.orEmpty() },
+                isGroup = false,
+                isPinned = f.isPinned,
+                isArchived = f.isArchived,
+                isMuted = f.isMuted,
+                isLocked = f.isLocked,
+                memberCount = 2,
+                pinnedMessageId = f.pinnedMessageId,
+                pinnedPreview = f.pinnedPreview,
+                peerMood = f.moodText,
+                peerIsOnline = f.isOnline,
+                peerLastSeen = f.lastSeenAt
             )
             if (newConv != existingConv) {
                 entities.add(newConv)
             }
+        }
+
+        // Sync Group chats into Room alongside DMs
+        dash.groups.forEach { g ->
+            activeCodes.add(g.code)
+            val existingConv = conversationDao.getByRoomCode(g.code)
+            val rawMsgs = dash.roomMessages[g.code]
+            val roomTtlMs = getRoomDisappearTtlMs(appContext, g.code)
+            val nowMs = System.currentTimeMillis()
+            val msgs = if (rawMsgs != null) {
+                val existingById = messageDao.getMessagesForRoom(g.code).associateBy { it.id }
+                val normalized = rawMsgs.mapIndexedNotNull { idx, m ->
+                    val existingStatus = existingById[m.id]?.status
+                    val serverStatus = if (activeRoomCode == g.code || m.deliveryState == DeliveryState.SEEN) "READ" else statusFromDeliveryState(m.deliveryState)
+                    val finalStatus = mergeMonotonicStatus(existingStatus, serverStatus)
+                    val entity = m.toEntity(indexHint = idx.toLong(), statusOverride = finalStatus)
+                    applyDisappearRuleToEntity(entity, roomTtlMs, nowMs)
+                }
+                val changedMsgs = normalized.filter { !isSameMessageSemantic(existingById[it.id], it) }
+                if (changedMsgs.isNotEmpty()) messageDao.upsertAll(changedMsgs)
+                normalized
+            } else {
+                messageDao.getMessagesForRoom(g.code)
+            }
+            val lastMsg = msgs.lastOrNull()
+            val unreadCount = if (activeRoomCode == g.code) 0 else msgs.count { it.senderId != myId && !it.deletedForAll && it.status != "READ" }
+            val newConv = ConversationEntity(
+                roomCode = g.code,
+                peerId = g.createdBy,
+                peerUsername = g.code,
+                peerDisplayName = g.name,
+                peerBio = g.description,
+                peerAvatarData = g.avatarData,
+                lastMessage = previewForEntity(lastMsg, g.name),
+                lastMessageSenderId = lastMsg?.senderId.orEmpty(),
+                lastMessageState = lastMsg?.status ?: "DELIVERED",
+                lastTimestamp = lastMsg?.timestamp ?: existingConv?.lastTimestamp ?: 0L,
+                lastCreatedAtIso = lastMsg?.createdAt ?: existingConv?.lastCreatedAtIso.orEmpty(),
+                unreadCount = unreadCount,
+                isAnon = false,
+                isUnseen = false,
+                isGroup = true,
+                isPinned = existingConv?.isPinned ?: false,
+                isArchived = existingConv?.isArchived ?: false,
+                isMuted = existingConv?.isMuted ?: false,
+                isLocked = existingConv?.isLocked ?: false,
+                memberCount = g.memberCount,
+                pinnedMessageId = g.pinnedMessageId,
+                pinnedPreview = g.pinnedPreview
+            )
+            if (newConv != existingConv) entities.add(newConv)
+        }
+
+        // Sync muted & friend-avatar cache into SharedPreferences for background notification helpers
+        runCatching {
+            val sp = appContext.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+            val mutedSet = dash.friends.filter { it.isMuted }.map { it.dmRoomCode }.toSet()
+            sp.edit().putStringSet("muted_rooms_set", mutedSet).apply()
         }
 
         if (entities.isNotEmpty()) {
@@ -252,7 +326,10 @@ class SynloRepository private constructor(private val appContext: Context) {
         audioWaveform: String = "",
         videoUrl: String = "",
         videoThumb: String = "",
-        videoDurationMs: Long = 0L
+        videoDurationMs: Long = 0L,
+        isForwarded: Boolean = false,
+        viewOnce: Boolean = false,
+        linkPreviewJson: String = ""
     ) {
         val now = System.currentTimeMillis()
         val entity = MessageEntity(
@@ -279,7 +356,12 @@ class SynloRepository private constructor(private val appContext: Context) {
             videoUrl = videoUrl,
             videoThumb = videoThumb,
             videoDurationMs = videoDurationMs,
-            textExpired = false
+            textExpired = false,
+            editedAt = "",
+            isForwarded = isForwarded,
+            viewOnce = viewOnce,
+            viewOnceOpened = false,
+            linkPreviewJson = linkPreviewJson
         )
         messageDao.upsert(entity)
         conversationDao.updateOnMessage(
@@ -427,6 +509,38 @@ class SynloRepository private constructor(private val appContext: Context) {
                 )
             )
         }
+    }
+
+    suspend fun updateMessageEdited(messageId: String, content: String, editedAt: String) {
+        messageDao.updateMessageEdited(messageId, content, editedAt)
+    }
+
+    suspend fun markViewOnceOpenedLocal(messageId: String) {
+        messageDao.markViewOnceOpened(messageId)
+    }
+
+    suspend fun updatePinnedBannerLocal(roomCode: String, msgId: String, preview: String) {
+        conversationDao.updatePinnedBanner(roomCode, msgId, preview)
+    }
+
+    suspend fun updateChatPrefsLocal(
+        roomCode: String,
+        isPinned: Boolean,
+        isArchived: Boolean,
+        isMuted: Boolean,
+        isLocked: Boolean
+    ) {
+        conversationDao.updateChatPrefs(roomCode, isPinned, isArchived, isMuted, isLocked)
+    }
+
+    suspend fun searchRoomMessages(roomCode: String, query: String): List<MessageEntity> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        return messageDao.searchRoomMessages(roomCode, q)
+    }
+
+    suspend fun getRoomSharedMedia(roomCode: String): List<MessageEntity> {
+        return messageDao.getRoomSharedMedia(roomCode)
     }
 
     suspend fun clearSession() {
@@ -593,6 +707,11 @@ private fun ChatMessage.toEntity(
         videoUrl = videoUrl,
         videoThumb = videoThumb,
         videoDurationMs = videoDurationMs,
-        textExpired = false
+        textExpired = false,
+        editedAt = editedAt,
+        isForwarded = isForwarded,
+        viewOnce = viewOnce,
+        viewOnceOpened = viewOnceOpened,
+        linkPreviewJson = linkPreviewJson
     )
 }
