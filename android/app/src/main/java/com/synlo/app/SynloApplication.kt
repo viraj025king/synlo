@@ -22,6 +22,7 @@ class SynloApplication : Application(), DefaultLifecycleObserver {
 
     override fun onStart(owner: LifecycleOwner) {
         isAppInForeground = true
+        SynloNotificationService.clearAllAlertNotifications(this)
         val prefs = getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
         val userId = prefs.getString("notif_user_id", "").orEmpty()
         val token = prefs.getString("token", "").orEmpty().ifBlank {

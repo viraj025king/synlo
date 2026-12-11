@@ -157,7 +157,7 @@ class SynloNotificationService : Service() {
                 try {
                     val encodedToken = URLEncoder.encode(token, "UTF-8")
                     val req = Request.Builder()
-                        .url("wss://synlo.onrender.com/ws/user/$userId?token=$encodedToken")
+                        .url("${SynloApi.WS_BASE_URL}/ws/user/$userId?token=$encodedToken")
                         .build()
 
                     var closedSignal = false
@@ -249,7 +249,9 @@ class SynloNotificationService : Service() {
                         createdAt = createdAt
                     )
                 )
-                postDmNotification(roomCode, senderName, preview)
+                if (!SynloApplication.isAppInForeground) {
+                    postDmNotification(roomCode, senderName, preview)
+                }
             }
         }
     }
@@ -399,7 +401,27 @@ class SynloNotificationService : Service() {
         const val CHANNEL_SERVICE = "synlo_bg_service"
         const val CHANNEL_MESSAGES = "synlo_dm_alerts_v2"
         const val FG_NOTIF_ID = 4041
+        const val CALL_NOTIF_ID = 9091
         const val EXTRA_USER_ID = "user_id"
+
+        fun clearAllAlertNotifications(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val phase = SynloCallHolder.get(appCtx).phase
+                val hasActiveCall = phase == CallPhase.INCOMING_RINGING ||
+                    phase == CallPhase.OUTGOING_RINGING ||
+                    phase == CallPhase.CONNECTING ||
+                    phase == CallPhase.CONNECTED
+                for (sbn in nm.activeNotifications) {
+                    val isFgService = sbn.id == FG_NOTIF_ID
+                    val isLiveCall = sbn.id == CALL_NOTIF_ID && hasActiveCall
+                    if (!isFgService && !isLiveCall) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            }
+        }
         const val EXTRA_TOKEN = "token"
         const val EXTRA_CALLER_NAME = "caller_name"
         const val EXTRA_IS_VIDEO = "is_video"
@@ -623,7 +645,7 @@ class SynloNotificationService : Service() {
             if (avatarBmp != null) {
                 builder.setLargeIcon(avatarBmp)
             }
-            nm.notify(roomCode.hashCode(), builder.build())
+            runCatching { nm.notify(roomCode.hashCode(), builder.build()) }
         }
 
         fun stop(context: Context) {

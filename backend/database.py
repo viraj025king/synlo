@@ -829,6 +829,9 @@ def delete_user_account(user_id: str, token: str = "") -> bool:
         conn.execute("DELETE FROM friends WHERE user_id = ? OR friend_user_id = ?", (uid, uid))
         conn.execute("DELETE FROM unseen_requests WHERE recipient_id = ? OR sender_id = ?", (uid, uid))
         conn.execute("DELETE FROM blocked_users WHERE user_id = ? OR blocked_user_id = ?", (uid, uid))
+        conn.execute("DELETE FROM group_members WHERE user_id = ?", (uid,))
+        conn.execute("DELETE FROM story_views WHERE viewer_id = ?", (uid,))
+        conn.execute("DELETE FROM stories WHERE user_id = ?", (uid,))
         conn.execute("DELETE FROM users WHERE id = ?", (uid,))
         deleted = conn.cur.rowcount > 0
         conn.commit()
@@ -1383,6 +1386,8 @@ def delete_message_for_user(message_id: str, actor_id: str, mode: str = "me"):
             return None, "Message not found"
         msg = dict(row)
         room_code = msg["room_code"]
+        if room_code.startswith(("DM-", "GRP-")) and (aid.startswith("anon_") or not can_access_room(aid, room_code)):
+            return None, "Access denied"
 
         if mode == "all":
             if str(msg.get("sender_id") or "") != aid:
@@ -1879,6 +1884,8 @@ def open_view_once_message(message_id: str, actor_id: str):
         if not row:
             return None, "Message not found"
         msg = dict(row)
+        if not can_access_room(aid, msg["room_code"]):
+            return None, "Access denied"
         if not msg.get("view_once"):
             return None, "Not a view-once message"
         if str(msg.get("sender_id") or "") == aid:

@@ -542,8 +542,9 @@ object SynloApi {
             builder.addHeader("Authorization", "Bearer $token")
         }
         client.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext emptyList()
             val raw = resp.body?.string().orEmpty()
-            val obj = JSONObject(raw)
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@withContext emptyList()
             parseMessages(obj.optJSONArray("messages"))
         }
     }
@@ -774,7 +775,11 @@ object SynloApi {
     }
 
     suspend fun fetchLinkPreview(url: String): LinkPreviewData? = withContext(Dispatchers.IO) {
-        val encoded = java.net.URLEncoder.encode(url.trim(), "UTF-8")
+        val cleanUrl = url.trim()
+        if ((!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) || cleanUrl.length > 1024) {
+            return@withContext null
+        }
+        val encoded = java.net.URLEncoder.encode(cleanUrl, "UTF-8")
         val req = Request.Builder()
             .url("$BASE_URL/api/link-preview?url=$encoded")
             .get()
@@ -929,11 +934,19 @@ object SynloApi {
 
     fun absoluteMediaUrl(pathOrUrl: String): String {
         val clean = pathOrUrl.trim()
-        return if (clean.startsWith("http://") || clean.startsWith("https://")) clean
-        else "$BASE_URL${if (clean.startsWith("/")) clean else "/$clean"}"
+        return when {
+            clean.startsWith("https://", ignoreCase = true) -> clean
+            clean.startsWith("http://synlo.onrender.com", ignoreCase = true) ->
+                "https://" + clean.removePrefix("http://").removePrefix("HTTP://")
+            clean.startsWith("http://", ignoreCase = true) -> clean
+            else -> "$BASE_URL${if (clean.startsWith("/")) clean else "/$clean"}"
+        }
     }
 
     suspend fun uploadVideoFile(token: String, videoFile: java.io.File): String = withContext(Dispatchers.IO) {
+        if (!videoFile.exists() || videoFile.length() <= 0L || videoFile.length() > 6_000_000L) {
+            throw Exception("Video exceeds 6 MB compressed limit or is empty.")
+        }
         val bytes = videoFile.readBytes()
         val body = bytes.toRequestBody("video/mp4".toMediaType())
         val req = Request.Builder()

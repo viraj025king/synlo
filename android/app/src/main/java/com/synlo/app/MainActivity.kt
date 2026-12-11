@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
         val qrHandle = if (dataUri != null && dataUri.scheme == "synlo" && dataUri.host == "add") {
             dataUri.getQueryParameter("u").orEmpty().ifBlank {
                 dataUri.getQueryParameter("uid").orEmpty()
-            }.trim()
+            }.trim().take(64)
         } else ""
         if (roomCode.isNotBlank() || incomingCall || acceptCall || qrHandle.isNotBlank()) {
             navTrigger = NotificationNavTarget(
@@ -208,9 +208,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        SynloNotificationService.clearAllAlertNotifications(this)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            SynloNotificationService.clearAllAlertNotifications(this)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        SynloNotificationService.clearAllAlertNotifications(this)
         parseNotificationIntent(intent)
     }
 }
@@ -1926,10 +1939,15 @@ private fun SynloMobileApp(
         var downloadStarted by remember(upd.versionName) { mutableStateOf(false) }
 
         fun launchApkDownload() {
+            val safeUrl = if (targetDownloadUrl.startsWith("https://github.com/viraj025king/synlo/")) {
+                targetDownloadUrl
+            } else {
+                "https://github.com/viraj025king/synlo/releases/latest"
+            }
             runCatching {
                 val browserIntent = Intent(
                     Intent.ACTION_VIEW,
-                    Uri.parse(targetDownloadUrl)
+                    Uri.parse(safeUrl)
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(browserIntent)
                 downloadStarted = true
@@ -2325,8 +2343,9 @@ private fun SynloMobileApp(
                                 text = statusMessage.orEmpty(),
                                 color = TextPrimary,
                                 fontSize = 13.sp,
+                                lineHeight = 17.sp,
                                 fontWeight = FontWeight.Medium,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -3920,10 +3939,21 @@ private fun InboxScreen(
                         val nm = remember { context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
                         val pm = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
                         val spSettings = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
-                        val fullScreenGranted = if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true
-                        val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
+                        var fullScreenGranted by remember { mutableStateOf(if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true) }
+                        var batteryUnrestricted by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(context.packageName)) }
                         var keepBgSocket by remember { mutableStateOf(spSettings.getBoolean("keep_bg_socket", false)) }
                         var fcmSynced by remember(user.id) { mutableStateOf(spSettings.getBoolean("fcm_synced_${user.id}", false)) }
+                        DisposableEffect(context) {
+                            val lifecycle = (context as? ComponentActivity)?.lifecycle
+                            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                    fullScreenGranted = if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true
+                                    batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
+                                }
+                            }
+                            lifecycle?.addObserver(observer)
+                            onDispose { lifecycle?.removeObserver(observer) }
+                        }
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -4390,7 +4420,9 @@ private fun InboxScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFamily = FontFamily.Monospace,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Surface(
@@ -4408,7 +4440,9 @@ private fun InboxScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFamily = FontFamily.Monospace,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -4460,6 +4494,16 @@ private fun InboxScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     SettingsGearIcon(tint = TextPrimary)
+                                    if (availableUpdate != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(EmeraldLive)
+                                        )
+                                    }
                                 }
                             }
                         }

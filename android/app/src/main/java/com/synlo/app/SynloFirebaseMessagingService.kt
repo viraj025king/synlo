@@ -44,6 +44,7 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
 
         when (type) {
             "message" -> {
+                if (myUserId.isBlank() || authToken.isBlank()) return
                 val roomCode = data["room_code"].orEmpty()
                 val msgId = data["message_id"].orEmpty()
                 val senderId = data["senderId"].orEmpty()
@@ -72,13 +73,15 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
                 }
                 if (claimed) {
                     SynloLiveBus.emitDm(alert)
-                    SynloNotificationService.postDmNotificationFromPush(
-                        context = applicationContext,
-                        roomCode = roomCode,
-                        senderName = senderName,
-                        preview = preview,
-                        silentUpdate = false
-                    )
+                    if (!SynloApplication.isAppInForeground) {
+                        SynloNotificationService.postDmNotificationFromPush(
+                            context = applicationContext,
+                            roomCode = roomCode,
+                            senderName = senderName,
+                            preview = preview,
+                            silentUpdate = false
+                        )
+                    }
                 }
 
                 fcmScope.launch {
@@ -103,6 +106,7 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
             }
 
             "call" -> {
+                if (myUserId.isBlank() || authToken.isBlank()) return
                 val callerId = data["senderId"].orEmpty()
                 val callerName = data["senderName"].orEmpty().ifBlank { "Friend" }
                 val isVideo = data["isVideo"] == "true"
@@ -110,16 +114,6 @@ class SynloFirebaseMessagingService : FirebaseMessagingService() {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "synlo:IncomingCallWake")
                 runCatching { wl.acquire(20_000L) }
-                if (!pm.isInteractive) {
-                    runCatching {
-                        @Suppress("DEPRECATION")
-                        val screenWl = pm.newWakeLock(
-                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                            "synlo:IncomingCallScreenWake"
-                        )
-                        screenWl.acquire(8_000L)
-                    }
-                }
 
                 SynloCallHolder.get(applicationContext).onIncomingCallPushWake(
                     callerId = callerId,

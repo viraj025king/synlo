@@ -31,7 +31,16 @@ app = FastAPI(title="Synlo", version="5.0.0", default_response_class=ORJSONRespo
 @app.exception_handler(Exception)
 async def unhandled_json_exception_handler(request, exc):
     print("UNHANDLED API ERROR:", repr(exc))
-    return ORJSONResponse(status_code=500, content={"detail": f"Server error: {str(exc)}"})
+    return ORJSONResponse(status_code=500, content={"detail": "Internal server error. Please try again."})
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -375,6 +384,9 @@ def delete_account(authorization: Optional[str] = Header(default=None)):
 def logout(authorization: Optional[str] = Header(default=None)):
     token = _extract_token(authorization)
     if token:
+        u = db.get_user_by_token(token)
+        if u:
+            db.save_user_fcm_token(u["id"], "")
         db.delete_session(token)
     return {"ok": True}
 
@@ -506,25 +518,53 @@ def delete_story_endpoint(story_id: str, authorization: Optional[str] = Header(d
     return {"ok": True}
 
 
-def _fetch_link_preview_sync(raw_url: str):
+def _is_public_http_target(raw_url: str) -> tuple[bool, str]:
     parsed = urllib.parse.urlparse(raw_url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return None
+        return False, ""
     host = parsed.hostname or ""
-    if not host or host.lower() in ("localhost", "127.0.0.1", "0.0.0.0"):
-        return None
+    if not host or host.lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+        return False, ""
     try:
-        ip_str = socket.gethostbyname(host)
-        ip_obj = ipaddress.ip_address(ip_str)
-        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
-            return None
+        addr_infos = socket.getaddrinfo(host, None)
+        if not addr_infos:
+            return False, ""
+        for info in addr_infos:
+            ip_str = info[4][0].split("%")[0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_reserved
+                or ip_obj.is_multicast
+                or ip_obj.is_unspecified
+                or not ip_obj.is_global
+            ):
+                return False, ""
     except Exception:
+        return False, ""
+    return True, host
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        ok, _ = _is_public_http_target(newurl)
+        if not ok:
+            raise ValueError("Blocked unsafe redirect target")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_link_preview_sync(raw_url: str):
+    ok, host = _is_public_http_target(raw_url)
+    if not ok:
         return None
     req = urllib.request.Request(
         raw_url.strip(),
         headers={"User-Agent": "Mozilla/5.0 SynloPreviewBot/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=2.2) as resp:
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    with opener.open(req, timeout=2.2) as resp:
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if "text/html" not in ctype:
             return {"url": raw_url.strip(), "title": host, "description": "", "site_name": host}
@@ -621,14 +661,16 @@ class DeleteMessageRequest(BaseModel):
 @app.get("/api/chats/{room_code}/messages")
 def chat_history(room_code: str, authorization: str = Header(default=""), viewer_id: str = "", limit: int = 200):
     code = room_code.strip().upper()
-    resolved_viewer = (viewer_id or "").strip()
-    if authorization.startswith("Bearer "):
-        tok = authorization.removeprefix("Bearer ").strip()
-        u = db.get_user_by_token(tok)
-        if u:
-            resolved_viewer = u["id"]
-    if (code.startswith("DM-") or code.startswith("GRP-")) and not db.can_access_room(resolved_viewer, code):
-        raise HTTPException(status_code=403, detail="Access denied")
+    tok = _extract_token(authorization)
+    u = db.get_user_by_token(tok) if tok else None
+    if code.startswith(("DM-", "GRP-")):
+        if not u:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        resolved_viewer = u["id"]
+        if not db.can_access_room(resolved_viewer, code):
+            raise HTTPException(status_code=403, detail="Access denied")
+    else:
+        resolved_viewer = u["id"] if u else (viewer_id or "").strip()
     safe_limit = max(1, min(int(limit or 200), 300))
     return {"messages": db.get_messages(code, limit=safe_limit, viewer_id=resolved_viewer)}
 
@@ -714,14 +756,15 @@ async def delete_message_endpoint(
     req: DeleteMessageRequest,
     authorization: str = Header(default=""),
 ):
-    actor = (req.actor_id or "").strip()
-    if authorization.startswith("Bearer "):
-        tok = authorization.removeprefix("Bearer ").strip()
-        u = db.get_user_by_token(tok)
-        if u:
-            actor = u["id"]
-    if not actor:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    tok = _extract_token(authorization)
+    u = db.get_user_by_token(tok) if tok else None
+    if u:
+        actor = u["id"]
+    else:
+        candidate = (req.actor_id or "").strip()
+        if not candidate.startswith("anon_"):
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        actor = candidate
 
     mode = "all" if (req.mode or "").strip().lower() == "all" else "me"
     res, err = db.delete_message_for_user(message_id, actor, mode=mode)
@@ -767,6 +810,8 @@ async def upload_media_blob(
 
 @app.get("/api/media/{media_id}")
 def fetch_media_blob(media_id: str):
+    if not re.fullmatch(r"vid_[0-9a-f]{16,32}", (media_id or "").strip()):
+        raise HTTPException(status_code=404, detail="Media not found")
     blob = db.get_media_blob(media_id)
     if not blob:
         raise HTTPException(status_code=404, detail="Media not found")
@@ -774,7 +819,10 @@ def fetch_media_blob(media_id: str):
     return Response(
         content=raw_bytes,
         media_type=blob.get("mime_type") or "video/mp4",
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -804,12 +852,19 @@ async def ws_user_channel(websocket: WebSocket, user_id: str):
             if raw == "ping":
                 await websocket.send_text("pong")
                 continue
-            data = json.loads(raw)
-            msg_type = data.get("type", "")
+            if len(raw) > 65_536:
+                continue
+            try:
+                data = json.loads(raw)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            msg_type = str(data.get("type") or "")
             # Relay WebRTC call signaling directly to target peer
             if msg_type.startswith("call_") or msg_type.startswith("webrtc_"):
                 target_user_id = str(data.get("target_user_id") or "").strip()
-                if target_user_id:
+                if target_user_id and target_user_id != user["id"]:
                     data["from_user_id"] = user["id"]
                     data["from_username"] = user["username"]
                     await manager.send_to_user(target_user_id, data)
@@ -881,11 +936,19 @@ async def ws_chat(websocket: WebSocket, room_code: str):
     try:
         while True:
             raw = await websocket.receive_text()
-            data = json.loads(raw)
+            if raw == "ping":
+                await websocket.send_text("pong")
+                continue
+            try:
+                data = json.loads(raw)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(data, dict):
+                continue
             msg_type = data.get("type")
 
             if msg_type in ("read", "seen"):
-                reader_id = str(data.get("reader_id") or data.get("user_id") or client_id or "").strip()
+                reader_id = client_id if user else str(data.get("reader_id") or data.get("user_id") or client_id or "").strip()
                 if reader_id and db.mark_room_messages_seen(code, reader_id):
                     await manager.broadcast(code, {"type": "read", "reader_id": reader_id})
                 continue
@@ -908,11 +971,17 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                 content = (data.get("content") or "").strip()
                 image_data = (data.get("image_data") or "").strip()
                 audio_data = (data.get("audio_data") or "").strip()
-                audio_duration_ms = int(data.get("audio_duration_ms") or 0)
+                try:
+                    audio_duration_ms = max(0, min(int(data.get("audio_duration_ms") or 0), 3_600_000))
+                except (ValueError, TypeError):
+                    audio_duration_ms = 0
                 audio_waveform = str(data.get("audio_waveform") or "")[:300]
                 video_url = str(data.get("video_url") or "")[:240]
                 video_thumb = (data.get("video_thumb") or "").strip()
-                video_duration_ms = int(data.get("video_duration_ms") or 0)
+                try:
+                    video_duration_ms = max(0, min(int(data.get("video_duration_ms") or 0), 3_600_000))
+                except (ValueError, TypeError):
+                    video_duration_ms = 0
                 reply_to_id = str(data.get("reply_to_id") or "")[:64]
                 reply_to_sender = str(data.get("reply_to_sender") or "")[:64]
                 reply_to_preview = str(data.get("reply_to_preview") or "")[:160]
