@@ -825,40 +825,65 @@ private fun SynloMobileApp(
     ) { grants ->
         val audioOk = grants[android.Manifest.permission.RECORD_AUDIO] == true ||
             androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val camOk = grants[android.Manifest.permission.CAMERA] == true ||
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val req = pendingCallRequest
         pendingCallRequest = null
-        if (audioOk && req != null) {
-            if (req.first == "__ACCEPT__") {
-                callManager.acceptIncomingCall()
-            } else {
-                val ok = callManager.startOutgoingCall(req.first, req.second, req.third)
-                if (!ok) {
-                    run { val uid = user?.id.orEmpty(); val tok = prefs.getString("token", "").orEmpty(); if (uid.isNotBlank() && tok.isNotBlank()) SynloNotificationService.start(context, uid, tok) }
-                    android.widget.Toast.makeText(context, "Connecting call server... tap call again in 2s", android.widget.Toast.LENGTH_SHORT).show()
+        if (req != null) {
+            when (req.first) {
+                "__VIDEO_UPGRADE_REQ__" -> {
+                    if (camOk) callManager.requestVideoUpgrade()
+                    else android.widget.Toast.makeText(context, "Camera permission is required for video", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                "__VIDEO_UPGRADE_ACCEPT__" -> {
+                    if (camOk) callManager.respondToVideoUpgrade(true)
+                    else {
+                        callManager.respondToVideoUpgrade(false)
+                        android.widget.Toast.makeText(context, "Camera permission is required for video", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                "__ACCEPT__" -> {
+                    if (audioOk) callManager.acceptIncomingCall()
+                    else android.widget.Toast.makeText(context, "Microphone permission is required for calls", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                else -> {
+                    if (audioOk) {
+                        val ok = callManager.startOutgoingCall(req.first, req.second, req.third)
+                        if (!ok) {
+                            run { val uid = user?.id.orEmpty(); val tok = prefs.getString("token", "").orEmpty(); if (uid.isNotBlank() && tok.isNotBlank()) SynloNotificationService.start(context, uid, tok) }
+                            android.widget.Toast.makeText(context, "Connecting call server... tap call again in 2s", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        android.widget.Toast.makeText(context, "Microphone permission is required for calls", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
-        } else if (!audioOk) {
-            android.widget.Toast.makeText(context, "Microphone permission is required for calls", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
     fun requestCallStart(targetId: String, targetName: String, isVideo: Boolean) {
-        if (targetId != "__ACCEPT__" && callManager.phase != CallPhase.IDLE && callManager.phase != CallPhase.ENDED) {
+        val isUpgradeAction = targetId == "__VIDEO_UPGRADE_REQ__" || targetId == "__VIDEO_UPGRADE_ACCEPT__"
+        if (targetId != "__ACCEPT__" && !isUpgradeAction && callManager.phase != CallPhase.IDLE && callManager.phase != CallPhase.ENDED) {
             android.widget.Toast.makeText(context, "A call is already in progress", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-        val needed = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
-        if (isVideo) needed.add(android.Manifest.permission.CAMERA)
+        val needed = mutableListOf<String>()
+        if (!isUpgradeAction) needed.add(android.Manifest.permission.RECORD_AUDIO)
+        if (isVideo || isUpgradeAction) needed.add(android.Manifest.permission.CAMERA)
         val missing = needed.filter {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
-            if (targetId == "__ACCEPT__") callManager.acceptIncomingCall()
-            else {
-                val ok = callManager.startOutgoingCall(targetId, targetName, isVideo)
-                if (!ok) {
-                    run { val uid = user?.id.orEmpty(); val tok = prefs.getString("token", "").orEmpty(); if (uid.isNotBlank() && tok.isNotBlank()) SynloNotificationService.start(context, uid, tok) }
-                    android.widget.Toast.makeText(context, "Connecting call server... tap call again in 2s", android.widget.Toast.LENGTH_SHORT).show()
+            when (targetId) {
+                "__VIDEO_UPGRADE_REQ__" -> callManager.requestVideoUpgrade()
+                "__VIDEO_UPGRADE_ACCEPT__" -> callManager.respondToVideoUpgrade(true)
+                "__ACCEPT__" -> callManager.acceptIncomingCall()
+                else -> {
+                    val ok = callManager.startOutgoingCall(targetId, targetName, isVideo)
+                    if (!ok) {
+                        run { val uid = user?.id.orEmpty(); val tok = prefs.getString("token", "").orEmpty(); if (uid.isNotBlank() && tok.isNotBlank()) SynloNotificationService.start(context, uid, tok) }
+                        android.widget.Toast.makeText(context, "Connecting call server... tap call again in 2s", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         } else {
@@ -1181,6 +1206,12 @@ private fun SynloMobileApp(
                                         retryPayload.put("audio_data", wireAudio)
                                         retryPayload.put("audio_duration_ms", msg.audioDurationMs)
                                         retryPayload.put("audio_waveform", msg.audioWaveform)
+                                    }
+                                    if (msg.videoUrl.isNotBlank()) {
+                                        retryPayload.put("msg_kind", "video")
+                                        retryPayload.put("video_url", msg.videoUrl)
+                                        retryPayload.put("video_thumb", msg.videoThumb)
+                                        retryPayload.put("video_duration_ms", msg.videoDurationMs)
                                     }
                                     if (msg.ciphertext.isBlank() && msg.replyToId.isNotBlank()) {
                                         retryPayload.put("reply_to_id", msg.replyToId)
@@ -1547,6 +1578,7 @@ private fun SynloMobileApp(
                             ChatScreen(
                                 target = currentTarget,
                                 myId = myId,
+                                authToken = if (currentTarget.isAnon) "" else token,
                                 pagedMessagesFlow = pagedMessagesFlow,
                                 onlineCount = onlineCount,
                                 peerTypingName = peerTypingName,
@@ -1557,7 +1589,7 @@ private fun SynloMobileApp(
                                     val updated = if (mode == "all") {
                                         messages.map { item ->
                                             if (item.id == msg.id) {
-                                                item.copy(content = "", imageData = "", deletedForAll = true)
+                                                item.copy(content = "", imageData = "", videoUrl = "", videoThumb = "", deletedForAll = true)
                                             } else {
                                                 item
                                             }
@@ -1603,7 +1635,7 @@ private fun SynloMobileApp(
                                         }
                                     }
                                 },
-                                onSend = { text, imageData, audioData, audioDurationMs, audioWaveform, reply ->
+                                onSend = { text, imageData, audioData, audioDurationMs, audioWaveform, reply, videoUrl, videoThumb, videoDurationMs ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     val nonce = UUID.randomUUID().toString()
                                     val clockNow = currentClockHHmm()
@@ -1626,7 +1658,10 @@ private fun SynloMobileApp(
                                         replyToPreview = repPreview,
                                         audioData = audioData,
                                         audioDurationMs = audioDurationMs,
-                                        audioWaveform = audioWaveform
+                                        audioWaveform = audioWaveform,
+                                        videoUrl = videoUrl,
+                                        videoThumb = videoThumb,
+                                        videoDurationMs = videoDurationMs
                                     )
                                     val updated = messages + optimisticMsg
                                     messages = updated
@@ -1647,7 +1682,10 @@ private fun SynloMobileApp(
                                             replyToPreview = repPreview,
                                             audioData = audioData,
                                             audioDurationMs = audioDurationMs,
-                                            audioWaveform = audioWaveform
+                                            audioWaveform = audioWaveform,
+                                            videoUrl = videoUrl,
+                                            videoThumb = videoThumb,
+                                            videoDurationMs = videoDurationMs
                                         )
 
                                         val payload = JSONObject()
@@ -1660,6 +1698,12 @@ private fun SynloMobileApp(
                                             payload.put("audio_data", audioData)
                                             payload.put("audio_duration_ms", audioDurationMs)
                                             payload.put("audio_waveform", audioWaveform)
+                                        }
+                                        if (videoUrl.isNotBlank()) {
+                                            payload.put("msg_kind", "video")
+                                            payload.put("video_url", videoUrl)
+                                            payload.put("video_thumb", videoThumb)
+                                            payload.put("video_duration_ms", videoDurationMs)
                                         }
                                         if (repId.isNotBlank()) {
                                             payload.put("reply_to_id", repId)
@@ -2091,6 +2135,16 @@ private fun SynloMobileApp(
             callManager = callManager,
             onAcceptWithPermissions = {
                 requestCallStart("__ACCEPT__", "", callManager.isVideoCall)
+            },
+            onRequestVideoUpgrade = {
+                requestCallStart("__VIDEO_UPGRADE_REQ__", "", true)
+            },
+            onRespondVideoUpgrade = { accept ->
+                if (accept) {
+                    requestCallStart("__VIDEO_UPGRADE_ACCEPT__", "", true)
+                } else {
+                    callManager.respondToVideoUpgrade(false)
+                }
             }
         )
     }
@@ -2269,6 +2323,147 @@ private fun FullScreenImagePreviewDialog(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenVideoPlayerDialog(
+    videoUrl: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var localFile by remember(videoUrl) { mutableStateOf<File?>(null) }
+    var loadError by remember(videoUrl) { mutableStateOf(false) }
+    var savedConfirm by remember(videoUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(videoUrl) {
+        loadError = false
+        val f = SynloVideoHelper.ensureVideoCached(context, videoUrl)
+        if (f != null && f.exists()) {
+            localFile = f
+        } else {
+            loadError = true
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            val readyFile = localFile
+            when {
+                loadError -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Could not load video", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        TextButton(onClick = onDismiss) {
+                            Text("Close", color = CyanNeon, fontSize = 13.sp)
+                        }
+                    }
+                }
+                readyFile == null -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = CyanNeon, strokeWidth = 2.5.dp, modifier = Modifier.size(34.dp))
+                        Text("Loading compressed video...", color = Color(0xFFCBD5E1), fontSize = 13.sp)
+                    }
+                }
+                else -> {
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { ctx ->
+                            android.widget.VideoView(ctx).apply {
+                                val ctrl = android.widget.MediaController(ctx)
+                                ctrl.setAnchorView(this)
+                                setMediaController(ctrl)
+                                setVideoPath(readyFile.absolutePath)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = false
+                                    start()
+                                }
+                            }
+                        },
+                        onRelease = { vv -> runCatching { vv.stopPlayback() } },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .align(Alignment.Center)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable { onDismiss() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            CloseIcon(tint = Color.White, size = 16.dp)
+                        }
+                    }
+                    Text("Video", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                if (readyFile != null) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val ok = SynloVideoHelper.saveVideoToGallery(context, readyFile)
+                                if (ok) savedConfirm = true
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (ok) "Video saved to Movies/Synlo" else "Could not save video",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (savedConfirm) EmeraldLive else IndigoCore,
+                            contentColor = OnAccent
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        if (savedConfirm) CheckIcon(tint = OnAccent, size = 14.dp)
+                        else DownloadIcon(tint = OnAccent, size = 14.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (savedConfirm) "Saved" else "Save",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = OnAccent
                         )
                     }
                 }
@@ -4307,6 +4502,7 @@ private fun InboxScreen(
 private fun ChatScreen(
     target: ActiveChatTarget,
     myId: String,
+    authToken: String,
     pagedMessagesFlow: kotlinx.coroutines.flow.Flow<androidx.paging.PagingData<MessageEntity>>,
     onlineCount: Int,
     peerTypingName: String? = null,
@@ -4316,21 +4512,37 @@ private fun ChatScreen(
     onDeleteMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onReactMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
-    onSend: (String, String, String, Long, String, ReplyPreview?) -> Unit,
+    onSend: (String, String, String, Long, String, ReplyPreview?, String, String, Long) -> Unit,
     onStartCall: (Boolean) -> Unit = {},
     onUnseenAction: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val repo = remember { SynloRepository.get(context.applicationContext) }
     val listState = rememberLazyListState()
     val pagedItems = pagedMessagesFlow.collectAsLazyPagingItems()
     var inputText by remember { mutableStateOf("") }
     var wasTypingSent by remember(target.code) { mutableStateOf(false) }
     var pendingImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewImageBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var previewVideoUrl by remember { mutableStateOf<String?>(null) }
+    var videoUploadBusy by remember(target.code) { mutableStateOf(false) }
+    var videoProgress by remember(target.code) { mutableFloatStateOf(0f) }
+    var videoStageLabel by remember(target.code) { mutableStateOf("") }
+    var disappearTtlMs by remember(target.code) {
+        mutableLongStateOf(SynloRepository.getRoomDisappearTtlMs(context, target.code))
+    }
+    var showDisappearDialog by remember { mutableStateOf(false) }
     var selectedMessageForDelete by remember { mutableStateOf<ChatMessage?>(null) }
     var replyTarget by remember(target.code) { mutableStateOf<ReplyPreview?>(null) }
     val haptics = LocalHapticFeedback.current
+
+    LaunchedEffect(target.code, disappearTtlMs) {
+        while (disappearTtlMs > 0L) {
+            repo.purgeExpiredTextInRoom(target.code, disappearTtlMs)
+            delay(if (disappearTtlMs <= 60_000L) 5_000L else 25_000L)
+        }
+    }
 
     // Voice note recording & playback states
     var isRecordingVoice by remember(target.code) { mutableStateOf(false) }
@@ -4351,6 +4563,7 @@ private fun ChatScreen(
         if (m.deletedForAll) return
         val pv = when {
             m.audioData.isNotBlank() -> "Voice (${formatVoiceDuration(m.audioDurationMs)})"
+            m.videoUrl.isNotBlank() -> "Video (${formatVoiceDuration(m.videoDurationMs)})"
             m.imageData.isNotBlank() && m.content.isBlank() -> "Photo"
             else -> m.content.take(90)
         }
@@ -4393,7 +4606,7 @@ private fun ChatScreen(
                     } else {
                         val rep = replyTarget
                         replyTarget = null
-                        onSend("", "", b64, elapsed, waveCsv, rep)
+                        onSend("", "", b64, elapsed, waveCsv, rep, "", "", 0L)
                     }
                 }
             }
@@ -4573,16 +4786,8 @@ private fun ChatScreen(
         }
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "livePresence")
-    val liveDotAlpha by pulseTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "liveDotAlpha"
-    )
+    // Static presence indicator eliminates idle 60fps UI invalidation while scrolling chat
+    val liveDotAlpha = 1f
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -4631,11 +4836,57 @@ private fun ChatScreen(
         }
         if (pickedUris.isNotEmpty()) {
             scope.launch {
-                val encodedList = pickedUris.mapNotNull { uri ->
-                    SynloApi.uriToCompressedDataUrl(context, uri)
+                val videoUris = mutableListOf<Uri>()
+                val imageUris = mutableListOf<Uri>()
+                pickedUris.forEach { uri ->
+                    val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+                    if (mime.startsWith("video/")) videoUris.add(uri)
+                    else imageUris.add(uri)
                 }
-                if (encodedList.isNotEmpty()) {
-                    pendingImages = (pendingImages + encodedList).take(10)
+                if (imageUris.isNotEmpty()) {
+                    val encodedList = imageUris.mapNotNull { uri ->
+                        SynloApi.uriToCompressedDataUrl(context, uri)
+                    }
+                    if (encodedList.isNotEmpty()) {
+                        pendingImages = (pendingImages + encodedList).take(10)
+                    }
+                }
+                if (videoUris.isNotEmpty()) {
+                    if (authToken.isBlank()) {
+                        onToast("Please log in to send compressed videos")
+                    } else if (videoUploadBusy) {
+                        onToast("A video is already compressing")
+                    } else {
+                        val firstVideo = videoUris.first()
+                        videoUploadBusy = true
+                        videoProgress = 0.05f
+                        videoStageLabel = "Compressing video..."
+                        try {
+                            val compressedRes = SynloVideoHelper.compressVideoForChat(context, firstVideo) { p ->
+                                videoProgress = p * 0.72f
+                            }
+                            val payload = compressedRes.getOrElse { throw it }
+                            videoStageLabel = "Uploading compressed video..."
+                            videoProgress = 0.80f
+                            val uploadedUrl = try {
+                                SynloApi.uploadVideoFile(authToken, payload.compressedFile)
+                            } finally {
+                                runCatching { payload.compressedFile.delete() }
+                            }
+                            videoProgress = 1f
+                            val caption = inputText.trim()
+                            val rep = replyTarget
+                            replyTarget = null
+                            inputText = ""
+                            onSend(caption, "", "", 0L, "", rep, uploadedUrl, payload.thumbDataUrl, payload.durationMs)
+                        } catch (t: Throwable) {
+                            onToast(t.localizedMessage ?: "Could not compress/send video")
+                        } finally {
+                            videoUploadBusy = false
+                            videoProgress = 0f
+                            videoStageLabel = ""
+                        }
+                    }
                 }
             }
         }
@@ -4777,6 +5028,92 @@ private fun ChatScreen(
         )
     }
 
+    previewVideoUrl?.let { vUrl ->
+        FullScreenVideoPlayerDialog(
+            videoUrl = vUrl,
+            onDismiss = { previewVideoUrl = null }
+        )
+    }
+
+    if (showDisappearDialog) {
+        AlertDialog(
+            onDismissRequest = { showDisappearDialog = false },
+            containerColor = BgCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TimerIcon(tint = CyanNeon, size = 18.dp)
+                    Text(
+                        text = "Disappearing Text",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Only text messages disappear for you after this timer ends. Photos, videos, and voice notes remain saved.",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    SynloRepository.DISAPPEAR_OPTIONS.forEach { (ttl, label) ->
+                        val selected = disappearTtlMs == ttl
+                        Surface(
+                            color = if (selected) IndigoCore.copy(alpha = 0.25f) else BgElevated,
+                            shape = RoundedCornerShape(13.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    if (selected) CyanNeon else BorderGlass,
+                                    RoundedCornerShape(13.dp)
+                                )
+                                .clickable {
+                                    disappearTtlMs = ttl
+                                    SynloRepository.setRoomDisappearTtlMs(context, target.code, ttl)
+                                    scope.launch { repo.purgeExpiredTextInRoom(target.code, ttl) }
+                                    showDisappearDialog = false
+                                    onToast(
+                                        if (ttl == 0L) "Disappearing text turned off"
+                                        else "Text in this chat will disappear after $label"
+                                    )
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) CyanNeon else TextPrimary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 13.sp
+                                )
+                                if (selected) {
+                                    CheckIcon(tint = CyanNeon, size = 14.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDisappearDialog = false }) {
+                    Text("Close", color = CyanNeon, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
+
     val canSend = inputText.trim().isNotEmpty() || pendingImages.isNotEmpty()
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -4846,11 +5183,43 @@ private fun ChatScreen(
                             )
                         }
                     }
-                    if (!target.isAnon && !target.isUnseen && !target.senderId.isNullOrBlank()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = if (disappearTtlMs > 0L) CyanNeon.copy(alpha = 0.16f) else BgElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .border(
+                                    1.dp,
+                                    if (disappearTtlMs > 0L) CyanNeon.copy(alpha = 0.55f) else BorderGlass,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .bouncyClick { showDisappearDialog = true }
                         ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TimerIcon(
+                                    tint = if (disappearTtlMs > 0L) CyanNeon else TextSecondary,
+                                    size = 15.dp
+                                )
+                                val ttlTag = SynloRepository.formatTtlShort(disappearTtlMs)
+                                if (ttlTag.isNotEmpty()) {
+                                    Text(
+                                        text = ttlTag,
+                                        color = CyanNeon,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        if (!target.isAnon && !target.isUnseen && !target.senderId.isNullOrBlank()) {
                             Surface(
                                 color = BgElevated,
                                 shape = RoundedCornerShape(12.dp),
@@ -5005,7 +5374,10 @@ private fun ChatScreen(
                         replyToPreview = entity.replyToPreview,
                         audioData = entity.audioData,
                         audioDurationMs = entity.audioDurationMs,
-                        audioWaveform = entity.audioWaveform
+                        audioWaveform = entity.audioWaveform,
+                        videoUrl = entity.videoUrl,
+                        videoThumb = entity.videoThumb,
+                        videoDurationMs = entity.videoDurationMs
                     )
                     val isSent = m.senderId == myId
                     val bubbleShape = if (isSent) {
@@ -5294,6 +5666,71 @@ private fun ChatScreen(
                                                     Spacer(Modifier.height(6.dp))
                                                 }
                                             }
+                                            if (m.videoUrl.isNotBlank()) {
+                                                val vThumbBmp = rememberDecodedDataUrlBitmap(m.videoThumb)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(190.dp)
+                                                        .clip(RoundedCornerShape(13.dp))
+                                                        .background(Color(0xFF0A0F1A))
+                                                        .combinedClickable(
+                                                            onClick = { previewVideoUrl = m.videoUrl },
+                                                            onDoubleClick = {
+                                                                if (!m.id.startsWith("local_")) {
+                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    onReactMessage(m, "\u2764\uFE0F")
+                                                                }
+                                                            },
+                                                            onLongClick = {
+                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                selectedMessageForDelete = m
+                                                            }
+                                                        )
+                                                ) {
+                                                    if (vThumbBmp != null) {
+                                                        Image(
+                                                            bitmap = vThumbBmp.asImageBitmap(),
+                                                            contentDescription = "Video",
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(Color.Black.copy(alpha = 0.28f))
+                                                    )
+                                                    Surface(
+                                                        color = Color.Black.copy(alpha = 0.68f),
+                                                        shape = CircleShape,
+                                                        modifier = Modifier
+                                                            .size(48.dp)
+                                                            .align(Alignment.Center)
+                                                            .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            PlayIcon(tint = Color.White, size = 20.dp)
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        color = Color.Black.copy(alpha = 0.72f),
+                                                        shape = CircleShape,
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .padding(8.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = if (m.videoDurationMs > 0L) "${formatVoiceDuration(m.videoDurationMs)}  •  MP4" else "Video",
+                                                            color = Color.White,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (m.content.isNotBlank() || m.imageData.isNotBlank()) Spacer(Modifier.height(6.dp))
+                                            }
                                             val bmp = rememberDecodedDataUrlBitmap(m.imageData)
                                             if (bmp != null) {
                                                 Image(
@@ -5524,6 +5961,50 @@ private fun ChatScreen(
                 }
             }
 
+            AnimatedVisibility(visible = videoUploadBusy) {
+                Surface(
+                    color = BgCard,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = videoStageLabel.ifBlank { "Compressing video..." },
+                                color = CyanNeon,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${(videoProgress * 100f).toInt()}%",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { videoProgress.coerceIn(0f, 1f) },
+                            color = CyanNeon,
+                            trackColor = BgElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                        )
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = pendingImages.isNotEmpty()) {
                 val firstImg = pendingImages.firstOrNull().orEmpty()
                 val previewBmp = rememberDecodedDataUrlBitmap(firstImg)
@@ -5652,11 +6133,12 @@ private fun ChatScreen(
                                 .border(1.dp, BorderGlass, CircleShape)
                                 .bouncyClick {
                                     val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                        type = "image/*"
+                                        type = "*/*"
+                                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
                                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                                         addCategory(Intent.CATEGORY_OPENABLE)
                                     }
-                                    galleryPicker.launch(Intent.createChooser(pickIntent, "Select Photos"))
+                                    galleryPicker.launch(pickIntent)
                                 }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -5706,13 +6188,16 @@ private fun ChatScreen(
                                                     "",
                                                     0L,
                                                     "",
-                                                    if (index == 0) rep else null
+                                                    if (index == 0) rep else null,
+                                                    "",
+                                                    "",
+                                                    0L
                                                 )
                                             }
                                             inputText = ""
                                             pendingImages = emptyList()
                                         } else if (txt.isNotEmpty()) {
-                                            onSend(txt, "", "", 0L, "", rep)
+                                            onSend(txt, "", "", 0L, "", rep, "", "", 0L)
                                             inputText = ""
                                         }
                                     },
@@ -6081,7 +6566,9 @@ private fun CallsHubScreen(
 @Composable
 private fun SynloCallOverlay(
     callManager: SynloCallManager,
-    onAcceptWithPermissions: () -> Unit
+    onAcceptWithPermissions: () -> Unit,
+    onRequestVideoUpgrade: () -> Unit,
+    onRespondVideoUpgrade: (Boolean) -> Unit
 ) {
     if (callManager.phase == CallPhase.IDLE) return
 
@@ -6164,16 +6651,18 @@ private fun SynloCallOverlay(
         return
     }
 
-    val pulse = rememberInfiniteTransition(label = "callRingPulse")
-    val ringScale by pulse.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "ringScale"
-    )
+    val ringScale = if (callManager.phase == CallPhase.OUTGOING_RINGING || callManager.phase == CallPhase.INCOMING_RINGING) {
+        val pulse = rememberInfiniteTransition(label = "callRingPulse")
+        pulse.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.24f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "ringScale"
+        ).value
+    } else 1.0f
 
     Surface(
         color = Color(0xFF060B13),
@@ -6197,7 +6686,7 @@ private fun SynloCallOverlay(
                 .navigationBarsPadding()
         ) {
             val remoteTrack = callManager.remoteVideoTrack
-            if (callManager.isVideoCall && callManager.phase == CallPhase.CONNECTED && remoteTrack != null) {
+            if (callManager.isVideoCall && callManager.phase == CallPhase.CONNECTED && remoteTrack != null && !callManager.isPeerCameraOff) {
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
                         org.webrtc.SurfaceViewRenderer(ctx).apply {
@@ -6212,6 +6701,43 @@ private fun SynloCallOverlay(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (callManager.isVideoCall && callManager.phase == CallPhase.CONNECTED && callManager.isPeerCameraOff) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .background(avatarBrushFor(callManager.peerName))
+                                .border(2.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = callManager.peerName.firstOrNull()?.uppercase() ?: "S",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 34.sp
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = CircleShape
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CameraOffIcon(tint = Color(0xFFCBD5E1), size = 14.dp)
+                                Text("Camera off", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
             }
 
             val localTrack = callManager.localVideoTrack
@@ -6383,100 +6909,233 @@ private fun SynloCallOverlay(
                         }
                     }
                 } else {
-                    Surface(
-                        color = Color(0xCC111827),
-                        shape = RoundedCornerShape(32.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 14.dp)
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(32.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Surface(
-                                    color = if (callManager.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.12f),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .bouncyClick { callManager.toggleSpeaker() }
+                        if (!callManager.isVideoCall && callManager.incomingVideoUpgradePending) {
+                            Surface(
+                                color = Color(0xE61E293B),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp)
+                                    .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        SpeakerIcon(
-                                            tint = if (callManager.isSpeakerOn) Color(0xFF0F172A) else Color.White,
-                                            size = 20.dp
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        VideoCameraIcon(tint = Color(0xFF38BDF8), size = 18.dp)
+                                        Text(
+                                            text = "${callManager.peerName.ifBlank { "Friend" }} wants to switch to video call",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp
                                         )
                                     }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            color = Color.White.copy(alpha = 0.12f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .bouncyClick { onRespondVideoUpgrade(false) }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("Decline", color = Color(0xFFCBD5E1), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        Surface(
+                                            color = Color(0xFF10B981),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .bouncyClick { onRespondVideoUpgrade(true) }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("Switch to Video", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
                                 }
-                                Spacer(Modifier.height(6.dp))
+                            }
+                        } else if (!callManager.isVideoCall && callManager.outgoingVideoUpgradePending) {
+                            Surface(
+                                color = Color(0xCC0F172A),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .padding(bottom = 10.dp)
+                                    .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f), CircleShape)
+                            ) {
                                 Text(
-                                    text = "Speaker",
-                                    color = if (callManager.isSpeakerOn) Color.White else Color(0xFF94A3B8),
-                                    fontSize = 11.sp
+                                    text = "Requesting video call...",
+                                    color = Color(0xFF7DD3FC),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                 )
                             }
+                        }
 
-                            if (callManager.isVideoCall) {
+                        Surface(
+                            color = Color(0xCC111827),
+                            shape = RoundedCornerShape(32.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp)
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(32.dp))
+                        ) {
+                            val btnSize = if (callManager.isVideoCall) 46.dp else 50.dp
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Surface(
-                                        color = Color.White.copy(alpha = 0.12f),
+                                        color = if (callManager.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.12f),
                                         shape = CircleShape,
                                         modifier = Modifier
-                                            .size(52.dp)
-                                            .bouncyClick { callManager.switchCamera() }
+                                            .size(btnSize)
+                                            .bouncyClick { callManager.toggleSpeaker() }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            CameraFlipIcon(tint = Color.White, size = 20.dp)
+                                            SpeakerIcon(
+                                                tint = if (callManager.isSpeakerOn) Color(0xFF0F172A) else Color.White,
+                                                size = 19.dp
+                                            )
                                         }
                                     }
                                     Spacer(Modifier.height(6.dp))
-                                    Text(text = "Flip", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    Text(
+                                        text = "Speaker",
+                                        color = if (callManager.isSpeakerOn) Color.White else Color(0xFF94A3B8),
+                                        fontSize = 11.sp
+                                    )
                                 }
-                            }
 
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Surface(
-                                    color = if (callManager.isMuted) Color.White else Color.White.copy(alpha = 0.12f),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .bouncyClick { callManager.toggleMute() }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (callManager.isMuted) {
-                                            MicOffIcon(tint = Color(0xFF0F172A), size = 20.dp)
-                                        } else {
-                                            MicIcon(tint = Color.White, size = 20.dp)
+                                if (callManager.isVideoCall) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Surface(
+                                            color = if (callManager.isCameraOff) Color.White else Color.White.copy(alpha = 0.12f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .size(btnSize)
+                                                .bouncyClick { callManager.toggleCamera() }
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (callManager.isCameraOff) {
+                                                    CameraOffIcon(tint = Color(0xFF0F172A), size = 19.dp)
+                                                } else {
+                                                    VideoCameraIcon(tint = Color.White, size = 19.dp)
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = if (callManager.isCameraOff) "Cam Off" else "Camera",
+                                            color = if (callManager.isCameraOff) Color.White else Color(0xFF94A3B8),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Surface(
+                                            color = Color.White.copy(alpha = 0.12f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .size(btnSize)
+                                                .bouncyClick { callManager.switchCamera() }
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                CameraFlipIcon(tint = Color.White, size = 19.dp)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(text = "Flip", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    }
+                                } else if (callManager.phase == CallPhase.CONNECTED) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Surface(
+                                            color = if (callManager.outgoingVideoUpgradePending) Color(0xFF38BDF8).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .size(btnSize)
+                                                .bouncyClick {
+                                                    if (!callManager.outgoingVideoUpgradePending) onRequestVideoUpgrade()
+                                                }
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                VideoCameraIcon(
+                                                    tint = if (callManager.outgoingVideoUpgradePending) Color(0xFF38BDF8) else Color.White,
+                                                    size = 19.dp
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = if (callManager.outgoingVideoUpgradePending) "Wait" else "Video",
+                                            color = if (callManager.outgoingVideoUpgradePending) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Surface(
+                                        color = if (callManager.isMuted) Color.White else Color.White.copy(alpha = 0.12f),
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(btnSize)
+                                            .bouncyClick { callManager.toggleMute() }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (callManager.isMuted) {
+                                                MicOffIcon(tint = Color(0xFF0F172A), size = 19.dp)
+                                            } else {
+                                                MicIcon(tint = Color.White, size = 19.dp)
+                                            }
                                         }
                                     }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = if (callManager.isMuted) "Unmute" else "Mute",
+                                        color = if (callManager.isMuted) Color.White else Color(0xFF94A3B8),
+                                        fontSize = 11.sp
+                                    )
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = if (callManager.isMuted) "Unmute" else "Mute",
-                                    color = if (callManager.isMuted) Color.White else Color(0xFF94A3B8),
-                                    fontSize = 11.sp
-                                )
-                            }
 
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Surface(
-                                    color = Color(0xFFEF4444),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .bouncyClick { callManager.rejectOrEndCall() }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        CloseIcon(tint = Color.White, size = 20.dp)
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Surface(
+                                        color = Color(0xFFEF4444),
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .bouncyClick { callManager.rejectOrEndCall() }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            CloseIcon(tint = Color.White, size = 19.dp)
+                                        }
                                     }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(text = "End", color = Color(0xFFFCA5A5), fontSize = 11.sp)
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text(text = "End", color = Color(0xFFFCA5A5), fontSize = 11.sp)
                             }
                         }
                     }

@@ -22,8 +22,8 @@ android {
         applicationId = "com.synlo.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 19
-        versionName = "2.1.1"
+        versionCode = 20
+        versionName = "2.2.0"
     }
 
     signingConfigs {
@@ -94,6 +94,9 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.paging:paging-runtime-ktx:3.3.4")
     implementation("androidx.paging:paging-compose:3.3.4")
+    implementation("androidx.media3:media3-common:1.5.1")
+    implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-effect:1.5.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 

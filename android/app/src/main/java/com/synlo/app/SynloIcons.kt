@@ -564,3 +564,46 @@ fun SparkleIcon(tint: Color = SynloTheme.colors.accentTertiary, size: Dp = 16.dp
         drawPath(star, color = tint)
     }
 }
+
+@Composable
+fun CameraOffIcon(tint: Color = SynloTheme.colors.textPrimary, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = 1.85.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.1f, h * 0.26f),
+            size = Size(w * 0.56f, h * 0.48f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = stroke
+        )
+        val lens = Path().apply {
+            moveTo(w * 0.66f, h * 0.42f)
+            lineTo(w * 0.9f, h * 0.27f)
+            lineTo(w * 0.9f, h * 0.73f)
+            lineTo(w * 0.66f, h * 0.58f)
+            close()
+        }
+        drawPath(lens, color = tint, style = stroke)
+        drawLine(tint, Offset(w * 0.14f, h * 0.16f), Offset(w * 0.86f, h * 0.84f), 2.1.dp.toPx(), StrokeCap.Round)
+    }
+}
+
+@Composable
+fun TimerIcon(tint: Color = SynloTheme.colors.textSecondary, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = 1.75.dp.toPx()
+        drawCircle(
+            color = tint,
+            radius = this.size.minDimension * 0.34f,
+            center = Offset(w * 0.5f, h * 0.56f),
+            style = Stroke(width = sw)
+        )
+        drawLine(tint, Offset(w * 0.40f, h * 0.13f), Offset(w * 0.60f, h * 0.13f), sw, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.50f, h * 0.56f), Offset(w * 0.50f, h * 0.38f), sw, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.50f, h * 0.56f), Offset(w * 0.64f, h * 0.56f), sw, StrokeCap.Round)
+    }
+}

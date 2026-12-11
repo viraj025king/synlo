@@ -60,7 +60,11 @@ data class MessageEntity(
     val replyToPreview: String = "",
     val audioData: String = "",
     val audioDurationMs: Long = 0L,
-    val audioWaveform: String = ""
+    val audioWaveform: String = "",
+    val videoUrl: String = "",
+    val videoThumb: String = "",
+    val videoDurationMs: Long = 0L,
+    val textExpired: Boolean = false
 )
 
 @Dao
@@ -135,8 +139,14 @@ interface MessageDao {
     @Query("UPDATE messages SET status = 'READ' WHERE conversationId = :conversationId AND senderId = :myId AND status != 'SENDING'")
     suspend fun markOutgoingRead(conversationId: String, myId: String)
 
-    @Query("UPDATE messages SET content = '', ciphertext = '', imageData = '', audioData = '', audioDurationMs = 0, audioWaveform = '', reactionsJson = '{}', deletedForAll = 1 WHERE id = :messageId")
+    @Query("UPDATE messages SET content = '', ciphertext = '', imageData = '', audioData = '', audioDurationMs = 0, audioWaveform = '', videoUrl = '', videoThumb = '', videoDurationMs = 0, reactionsJson = '{}', deletedForAll = 1 WHERE id = :messageId")
     suspend fun markDeletedForAll(messageId: String)
+
+    @Query("UPDATE messages SET content = '', ciphertext = '', replyToPreview = '', textExpired = 1 WHERE conversationId = :conversationId AND timestamp <= :cutoffTs AND textExpired = 0 AND (imageData != '' OR videoUrl != '' OR audioData != '')")
+    suspend fun expireTextKeepMedia(conversationId: String, cutoffTs: Long)
+
+    @Query("DELETE FROM messages WHERE conversationId = :conversationId AND timestamp <= :cutoffTs AND imageData = '' AND videoUrl = '' AND audioData = ''")
+    suspend fun deleteExpiredPureText(conversationId: String, cutoffTs: Long)
 
     @Query("UPDATE messages SET reactionsJson = :reactionsJson WHERE id = :messageId")
     suspend fun updateReactions(messageId: String, reactionsJson: String)
@@ -156,7 +166,7 @@ interface MessageDao {
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SynloDatabase : RoomDatabase() {
@@ -179,6 +189,15 @@ abstract class SynloDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN videoUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN videoThumb TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN videoDurationMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN textExpired INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun get(context: Context): SynloDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -186,7 +205,7 @@ abstract class SynloDatabase : RoomDatabase() {
                     SynloDatabase::class.java,
                     "synlo_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

@@ -83,6 +83,10 @@ class SynloRepository private constructor(private val appContext: Context) {
             a.deletedForAll == b.deletedForAll &&
             a.audioData == b.audioData &&
             a.audioDurationMs == b.audioDurationMs &&
+            a.videoUrl == b.videoUrl &&
+            a.videoThumb == b.videoThumb &&
+            a.videoDurationMs == b.videoDurationMs &&
+            a.textExpired == b.textExpired &&
             a.replyToId == b.replyToId &&
             a.replyToPreview == b.replyToPreview
     }
@@ -101,11 +105,13 @@ class SynloRepository private constructor(private val appContext: Context) {
             activeCodes.add(f.dmRoomCode)
             val existingConv = conversationDao.getByRoomCode(f.dmRoomCode)
             val rawMsgs = dash.roomMessages[f.dmRoomCode]
+            val roomTtlMs = getRoomDisappearTtlMs(appContext, f.dmRoomCode)
+            val nowMs = System.currentTimeMillis()
             val msgs = if (rawMsgs != null) {
                 val existingById = messageDao.getMessagesForRoom(f.dmRoomCode).associateBy { it.id }
                 val savedLastId = lastReadMsgIds[f.dmRoomCode]
                 val lastIdx = if (!savedLastId.isNullOrBlank()) rawMsgs.indexOfLast { it.id == savedLastId } else -1
-                val normalized = rawMsgs.mapIndexed { idx, m ->
+                val normalized = rawMsgs.mapIndexedNotNull { idx, m ->
                     val existingStatus = existingById[m.id]?.status
                     val isReadByLocal = activeRoomCode == f.dmRoomCode ||
                         (m.senderId != myId && (lastIdx >= 0 && idx <= lastIdx || readRooms.containsKey(f.dmRoomCode) && lastIdx < 0))
@@ -116,11 +122,17 @@ class SynloRepository private constructor(private val appContext: Context) {
                     }
                     val finalStatus = mergeMonotonicStatus(existingStatus, serverStatus)
                     val (decMsg, rawCipher) = decryptMessagePair(myId, m)
-                    decMsg.toEntity(
+                    val entity = decMsg.toEntity(
                         indexHint = idx.toLong(),
                         statusOverride = finalStatus,
                         ciphertext = rawCipher
                     )
+                    applyDisappearRuleToEntity(entity, roomTtlMs, nowMs)
+                }
+                if (roomTtlMs > 0L) {
+                    val cutoff = nowMs - roomTtlMs
+                    messageDao.expireTextKeepMedia(f.dmRoomCode, cutoff)
+                    messageDao.deleteExpiredPureText(f.dmRoomCode, cutoff)
                 }
                 val changedMsgs = normalized.filter { !isSameMessageSemantic(existingById[it.id], it) }
                 if (changedMsgs.isNotEmpty()) {
@@ -128,6 +140,11 @@ class SynloRepository private constructor(private val appContext: Context) {
                 }
                 normalized
             } else {
+                if (roomTtlMs > 0L) {
+                    val cutoff = nowMs - roomTtlMs
+                    messageDao.expireTextKeepMedia(f.dmRoomCode, cutoff)
+                    messageDao.deleteExpiredPureText(f.dmRoomCode, cutoff)
+                }
                 messageDao.getMessagesForRoom(f.dmRoomCode)
             }
 
@@ -177,15 +194,23 @@ class SynloRepository private constructor(private val appContext: Context) {
         myId: String,
         isActiveRoom: Boolean
     ) {
+        val ttlMs = getRoomDisappearTtlMs(appContext, roomCode)
+        val nowMs = System.currentTimeMillis()
         val existingList = messageDao.getMessagesForRoom(roomCode).associateBy { it.id }
-        val entities = fresh.mapIndexed { idx, serverMsg ->
+        val entities = fresh.mapIndexedNotNull { idx, serverMsg ->
             val prev = existingList[serverMsg.id]
             val isSeen = (isActiveRoom && serverMsg.senderId != myId) ||
                 serverMsg.deliveryState == DeliveryState.SEEN
             val candidateStatus = if (isSeen) "READ" else statusFromDeliveryState(serverMsg.deliveryState)
             val finalStatus = mergeMonotonicStatus(prev?.status, candidateStatus)
             val (decMsg, rawCipher) = decryptMessagePair(myId, serverMsg)
-            decMsg.toEntity(indexHint = idx.toLong(), statusOverride = finalStatus, ciphertext = rawCipher)
+            val entity = decMsg.toEntity(indexHint = idx.toLong(), statusOverride = finalStatus, ciphertext = rawCipher)
+            applyDisappearRuleToEntity(entity, ttlMs, nowMs)
+        }
+        if (ttlMs > 0L) {
+            val cutoff = nowMs - ttlMs
+            messageDao.expireTextKeepMedia(roomCode, cutoff)
+            messageDao.deleteExpiredPureText(roomCode, cutoff)
         }
         val changedEntities = entities.filter { !isSameMessageSemantic(existingList[it.id], it) }
         if (changedEntities.isNotEmpty()) {
@@ -224,7 +249,10 @@ class SynloRepository private constructor(private val appContext: Context) {
         replyToPreview: String = "",
         audioData: String = "",
         audioDurationMs: Long = 0L,
-        audioWaveform: String = ""
+        audioWaveform: String = "",
+        videoUrl: String = "",
+        videoThumb: String = "",
+        videoDurationMs: Long = 0L
     ) {
         val now = System.currentTimeMillis()
         val entity = MessageEntity(
@@ -247,7 +275,11 @@ class SynloRepository private constructor(private val appContext: Context) {
             replyToPreview = replyToPreview,
             audioData = audioData,
             audioDurationMs = audioDurationMs,
-            audioWaveform = audioWaveform
+            audioWaveform = audioWaveform,
+            videoUrl = videoUrl,
+            videoThumb = videoThumb,
+            videoDurationMs = videoDurationMs,
+            textExpired = false
         )
         messageDao.upsert(entity)
         conversationDao.updateOnMessage(
@@ -288,15 +320,17 @@ class SynloRepository private constructor(private val appContext: Context) {
             messageDao.deleteOptimisticByContent(roomCode, myId, decMsg.content, decMsg.imageData)
         }
         val entity = decMsg.toEntity(statusOverride = resolvedStatus, ciphertext = effectiveCipher)
-        messageDao.upsert(entity)
+        val ttlMs = getRoomDisappearTtlMs(appContext, roomCode)
+        val sanitized = applyDisappearRuleToEntity(entity, ttlMs, System.currentTimeMillis()) ?: return
+        messageDao.upsert(sanitized)
         val conv = conversationDao.getByRoomCode(roomCode)
-        val preview = previewForEntity(entity, conv?.peerUsername ?: incoming.senderName)
+        val preview = previewForEntity(sanitized, conv?.peerUsername ?: incoming.senderName)
         conversationDao.updateOnMessage(
             roomCode = roomCode,
             lastMessage = preview,
             senderId = incoming.senderId,
             state = resolvedStatus,
-            ts = entity.timestamp,
+            ts = sanitized.timestamp,
             iso = incoming.createdAt,
             incrementUnread = if (!isMine && !isActiveRoom) 1 else 0
         )
@@ -363,6 +397,7 @@ class SynloRepository private constructor(private val appContext: Context) {
         return when {
             m.deletedForAll -> "This message was deleted"
             m.audioData.isNotBlank() -> "Voice message"
+            m.videoUrl.isNotBlank() -> "Video"
             m.content.isNotBlank() && !m.content.startsWith("synlo_e2ee:v1:") -> m.content.take(140)
             m.imageData.isNotBlank() -> "Sent a photo"
             else -> ""
@@ -399,16 +434,77 @@ class SynloRepository private constructor(private val appContext: Context) {
         conversationDao.clearAll()
     }
 
+    suspend fun purgeExpiredTextInRoom(roomCode: String, ttlMs: Long) {
+        if (ttlMs <= 0L || roomCode.isBlank()) return
+        val cutoff = System.currentTimeMillis() - ttlMs
+        messageDao.expireTextKeepMedia(roomCode, cutoff)
+        messageDao.deleteExpiredPureText(roomCode, cutoff)
+        val latest = messageDao.getLatestMessage(roomCode)
+        val conv = conversationDao.getByRoomCode(roomCode)
+        if (conv != null) {
+            val updated = conv.copy(
+                lastMessage = previewForEntity(latest, conv.peerUsername),
+                lastMessageSenderId = latest?.senderId.orEmpty(),
+                lastMessageState = latest?.status ?: "DELIVERED",
+                lastTimestamp = latest?.timestamp ?: conv.lastTimestamp,
+                lastCreatedAtIso = latest?.createdAt ?: conv.lastCreatedAtIso
+            )
+            if (updated != conv) conversationDao.upsert(updated)
+        }
+    }
+
+    private fun applyDisappearRuleToEntity(entity: MessageEntity, ttlMs: Long, nowMs: Long): MessageEntity? {
+        if (ttlMs <= 0L || entity.timestamp <= 0L) return entity
+        if ((nowMs - entity.timestamp) < ttlMs) return entity
+        val hasMedia = entity.imageData.isNotBlank() || entity.videoUrl.isNotBlank() || entity.audioData.isNotBlank()
+        return if (hasMedia) {
+            entity.copy(content = "", ciphertext = "", replyToPreview = "", textExpired = true)
+        } else {
+            null
+        }
+    }
+
     private fun previewForEntity(msg: MessageEntity?, fallbackUsername: String): String = when {
         msg == null -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
         msg.deletedForAll -> "This message was deleted"
         msg.audioData.isNotBlank() -> if (msg.content.isNotBlank()) "Voice: ${msg.content}" else "Voice message"
+        msg.videoUrl.isNotBlank() -> if (msg.content.isNotBlank()) "Video: ${msg.content}" else "Video"
         msg.content.isNotBlank() -> msg.content
         msg.imageData.isNotBlank() -> "Photo"
+        msg.textExpired -> "Expired text"
         else -> if (fallbackUsername.isNotBlank()) "@$fallbackUsername" else ""
     }
 
     companion object {
+        val DISAPPEAR_OPTIONS = listOf(
+            0L to "Off",
+            60_000L to "1 min",
+            3_600_000L to "1 hour",
+            86_400_000L to "24 hours",
+            604_800_000L to "7 days"
+        )
+
+        fun getRoomDisappearTtlMs(context: Context, roomCode: String): Long {
+            if (roomCode.isBlank()) return 0L
+            return context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+                .getLong("disappear_ttl_$roomCode", 0L)
+        }
+
+        fun setRoomDisappearTtlMs(context: Context, roomCode: String, ttlMs: Long) {
+            if (roomCode.isBlank()) return
+            context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putLong("disappear_ttl_$roomCode", ttlMs.coerceAtLeast(0L))
+                .apply()
+        }
+
+        fun formatTtlShort(ttlMs: Long): String = when (ttlMs) {
+            60_000L -> "1m"
+            3_600_000L -> "1h"
+            86_400_000L -> "24h"
+            604_800_000L -> "7d"
+            else -> ""
+        }
         @Volatile
         private var instance: SynloRepository? = null
 
@@ -493,6 +589,10 @@ private fun ChatMessage.toEntity(
         replyToPreview = replyToPreview,
         audioData = audioData,
         audioDurationMs = audioDurationMs,
-        audioWaveform = audioWaveform
+        audioWaveform = audioWaveform,
+        videoUrl = videoUrl,
+        videoThumb = videoThumb,
+        videoDurationMs = videoDurationMs,
+        textExpired = false
     )
 }

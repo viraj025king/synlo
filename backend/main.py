@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from fastapi.responses import FileResponse, ORJSONResponse
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, ORJSONResponse, Response
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -443,6 +443,44 @@ async def delete_message_endpoint(
     return {"ok": True, "result": res}
 
 
+@app.post("/api/media/upload")
+async def upload_media_blob(
+    request: Request,
+    authorization: str = Header(default=""),
+    content_type: str = Header(default="video/mp4"),
+):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    tok = authorization.removeprefix("Bearer ").strip()
+    user = db.get_user_by_token(tok)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    raw = await request.body()
+    if not raw or len(raw) > 6_000_000:
+        raise HTTPException(status_code=413, detail="Video exceeds 6 MB compressed limit or is empty.")
+    safe_mime = (content_type or "video/mp4").split(";")[0].strip().lower()
+    if safe_mime not in ("video/mp4", "video/webm", "application/octet-stream"):
+        safe_mime = "video/mp4"
+    if safe_mime == "application/octet-stream":
+        safe_mime = "video/mp4"
+    media_id = f"vid_{secrets.token_hex(12)}"
+    db.save_media_blob(media_id, safe_mime, raw)
+    return {"media_id": media_id, "media_url": f"/api/media/{media_id}", "size": len(raw)}
+
+
+@app.get("/api/media/{media_id}")
+def fetch_media_blob(media_id: str):
+    blob = db.get_media_blob(media_id)
+    if not blob:
+        raise HTTPException(status_code=404, detail="Media not found")
+    raw_bytes = bytes(blob["data"])
+    return Response(
+        content=raw_bytes,
+        media_type=blob.get("mime_type") or "video/mp4",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 @app.post("/api/anon-room")
 def open_anon_room(req: AnonymousRoomRequest):
     raw = req.code.strip().upper()
@@ -571,13 +609,16 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                 audio_data = (data.get("audio_data") or "").strip()
                 audio_duration_ms = int(data.get("audio_duration_ms") or 0)
                 audio_waveform = str(data.get("audio_waveform") or "")[:300]
+                video_url = str(data.get("video_url") or "")[:240]
+                video_thumb = (data.get("video_thumb") or "").strip()
+                video_duration_ms = int(data.get("video_duration_ms") or 0)
                 reply_to_id = str(data.get("reply_to_id") or "")[:64]
                 reply_to_sender = str(data.get("reply_to_sender") or "")[:64]
                 reply_to_preview = str(data.get("reply_to_preview") or "")[:160]
                 msg_kind = str(data.get("msg_kind") or "").strip()
-                if not content and not image_data and not audio_data:
+                if not content and not image_data and not audio_data and not video_url:
                     continue
-                if len(image_data) > 4_500_000 or len(audio_data) > 3_500_000 or len(content) > 5_000_000:
+                if len(image_data) > 4_500_000 or len(audio_data) > 3_500_000 or len(video_thumb) > 300_000 or len(content) > 5_000_000:
                     continue
 
                 if user and code.startswith("DM-"):
@@ -596,6 +637,9 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                     audio_data=audio_data,
                     audio_duration_ms=audio_duration_ms,
                     audio_waveform=audio_waveform,
+                    video_url=video_url,
+                    video_thumb=video_thumb,
+                    video_duration_ms=video_duration_ms,
                 )
                 if client_nonce:
                     saved["client_nonce"] = client_nonce
@@ -613,6 +657,8 @@ async def ws_chat(websocket: WebSocket, room_code: str):
                 if user and code.startswith("DM-"):
                     if msg_kind == "voice" or audio_data:
                         preview_text = "Voice message"
+                    elif msg_kind == "video" or video_url:
+                        preview_text = "Sent a video"
                     elif content.startswith("synlo_e2ee:v1:"):
                         preview_text = "New message"
                     else:

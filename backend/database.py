@@ -317,6 +317,15 @@ def init_db():
             created_at TEXT NOT NULL
         )
     """)
+    blob_type = "BYTEA" if USE_PG else "BLOB"
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS media_blobs (
+            id TEXT PRIMARY KEY,
+            mime_type TEXT NOT NULL,
+            data {blob_type} NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
     if USE_PG:
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT UNIQUE")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT UNIQUE")
@@ -338,6 +347,9 @@ def init_db():
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS audio_data TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS audio_duration_ms INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS audio_waveform TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_url TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_thumb TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_duration_ms INTEGER DEFAULT 0")
     else:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "uid" not in cols:
@@ -371,6 +383,12 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN audio_duration_ms INTEGER DEFAULT 0")
         if "audio_waveform" not in msg_cols:
             conn.execute("ALTER TABLE messages ADD COLUMN audio_waveform TEXT DEFAULT ''")
+        if "video_url" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN video_url TEXT DEFAULT ''")
+        if "video_thumb" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN video_thumb TEXT DEFAULT ''")
+        if "video_duration_ms" not in msg_cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN video_duration_ms INTEGER DEFAULT 0")
     # Backfill missing 8-digit UIDs for existing accounts
     missing_uid_rows = conn.execute("SELECT id FROM users WHERE uid IS NULL OR uid = ''").fetchall()
     for r in missing_uid_rows:
@@ -1028,6 +1046,42 @@ def handle_unseen_action(user_id: str, sender_id: str, action: str):
     return None, "Could not complete action."
 
 
+def save_media_blob(media_id: str, mime_type: str, data: bytes):
+    conn = _DB()
+    now = _now_iso()
+    try:
+        if USE_PG:
+            conn.execute(
+                """
+                INSERT INTO media_blobs (id, mime_type, data, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (id) DO NOTHING
+                """,
+                (media_id, mime_type, data, now),
+            )
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO media_blobs (id, mime_type, data, created_at) VALUES (?, ?, ?, ?)",
+                (media_id, mime_type, data, now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_media_blob(media_id: str):
+    mid = (media_id or "").strip()
+    if not mid:
+        return None
+    conn = _DB()
+    try:
+        conn.execute("SELECT id, mime_type, data FROM media_blobs WHERE id = ?", (mid,))
+        row = conn.cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
 def save_message(
     room_code: str,
     sender_id: str,
@@ -1040,6 +1094,9 @@ def save_message(
     audio_data: str = "",
     audio_duration_ms: int = 0,
     audio_waveform: str = "",
+    video_url: str = "",
+    video_thumb: str = "",
+    video_duration_ms: int = 0,
 ):
     conn = _DB()
     now = _now_iso()
@@ -1050,9 +1107,10 @@ def save_message(
             INSERT INTO messages (
                 room_code, sender_id, sender_name, content, image_data, created_at,
                 reactions_json, reply_to_id, reply_to_sender, reply_to_preview,
-                audio_data, audio_duration_ms, audio_waveform
+                audio_data, audio_duration_ms, audio_waveform,
+                video_url, video_thumb, video_duration_ms
             )
-            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *
             """,
             (
@@ -1068,6 +1126,9 @@ def save_message(
                 audio_data,
                 int(audio_duration_ms or 0),
                 audio_waveform,
+                video_url,
+                video_thumb,
+                int(video_duration_ms or 0),
             ),
         )
         row = conn.cur.fetchone()
@@ -1077,9 +1138,10 @@ def save_message(
             INSERT INTO messages (
                 room_code, sender_id, sender_name, content, image_data, created_at,
                 reactions_json, reply_to_id, reply_to_sender, reply_to_preview,
-                audio_data, audio_duration_ms, audio_waveform
+                audio_data, audio_duration_ms, audio_waveform,
+                video_url, video_thumb, video_duration_ms
             )
-            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code_u,
@@ -1094,6 +1156,9 @@ def save_message(
                 audio_data,
                 int(audio_duration_ms or 0),
                 audio_waveform,
+                video_url,
+                video_thumb,
+                int(video_duration_ms or 0),
             ),
         )
         msg_id = conn.cur.lastrowid
@@ -1162,6 +1227,9 @@ def get_messages(room_code: str, limit: int = 200, viewer_id: str = ""):
             item["audio_data"] = ""
             item["audio_duration_ms"] = 0
             item["audio_waveform"] = ""
+            item["video_url"] = ""
+            item["video_thumb"] = ""
+            item["video_duration_ms"] = 0
             item["reactions_json"] = "{}"
         if not item.get("reactions_json"):
             item["reactions_json"] = "{}"
@@ -1197,7 +1265,7 @@ def delete_message_for_user(message_id: str, actor_id: str, mode: str = "me"):
             if str(msg.get("sender_id") or "") != aid:
                 return None, "You can only delete your own messages for everyone"
             conn.execute(
-                "UPDATE messages SET content = '', image_data = '', audio_data = '', audio_duration_ms = 0, audio_waveform = '', reactions_json = '{}', deleted_for_all = 1 WHERE id = ?",
+                "UPDATE messages SET content = '', image_data = '', audio_data = '', audio_duration_ms = 0, audio_waveform = '', video_url = '', video_thumb = '', video_duration_ms = 0, reactions_json = '{}', deleted_for_all = 1 WHERE id = ?",
                 (mid_int,),
             )
             conn.commit()

@@ -107,6 +107,12 @@ class SynloCallManager(private val appContext: Context) {
         private set
     var isCameraOff by mutableStateOf(false)
         private set
+    var isPeerCameraOff by mutableStateOf(false)
+        private set
+    var incomingVideoUpgradePending by mutableStateOf(false)
+        private set
+    var outgoingVideoUpgradePending by mutableStateOf(false)
+        private set
     var isMinimized by mutableStateOf(false)
         private set
     var connectedAtMillis by mutableLongStateOf(0L)
@@ -612,6 +618,7 @@ class SynloCallManager(private val appContext: Context) {
                     val sdp = msg.optString("sdp", "")
                     if (sdp.isBlank()) return@runOnMain
                     if (peerConnection == null) setupPeerConnection(isVideoCall)
+                    if (isVideoCall && localVideoTrack == null) startLocalVideoCaptureAndAttach()
                     peerConnection?.setRemoteDescription(
                         SimpleSdpObserver {
                             runOnMain {
@@ -621,6 +628,38 @@ class SynloCallManager(private val appContext: Context) {
                         },
                         SessionDescription(SessionDescription.Type.OFFER, sdp)
                     )
+                }
+
+                "call_video_request" -> {
+                    if (fromId == peerUserId && phase == CallPhase.CONNECTED && !isVideoCall) {
+                        incomingVideoUpgradePending = true
+                    }
+                }
+
+                "call_video_decline" -> {
+                    if (fromId == peerUserId) {
+                        outgoingVideoUpgradePending = false
+                    }
+                }
+
+                "call_video_accept" -> {
+                    if (fromId == peerUserId && phase == CallPhase.CONNECTED) {
+                        outgoingVideoUpgradePending = false
+                        incomingVideoUpgradePending = false
+                        isVideoCall = true
+                        isCameraOff = false
+                        isPeerCameraOff = false
+                        isSpeakerOn = true
+                        configureAudioMode(inCall = true, speaker = true)
+                        startLocalVideoCaptureAndAttach()
+                        createAndSendOffer()
+                    }
+                }
+
+                "webrtc_cam_state" -> {
+                    if (fromId == peerUserId && phase != CallPhase.IDLE && phase != CallPhase.ENDED) {
+                        isPeerCameraOff = msg.optBoolean("camera_off", false)
+                    }
                 }
 
                 "webrtc_answer" -> {
@@ -737,21 +776,73 @@ class SynloCallManager(private val appContext: Context) {
         peerConnection?.addTrack(localAudioTrack, listOf("SYNLO_STREAM"))
 
         if (withVideo) {
-            val enumerator = Camera2Enumerator(appContext)
-            val frontCam = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-                ?: enumerator.deviceNames.firstOrNull()
-            if (frontCam != null) {
-                val capturer = enumerator.createCapturer(frontCam, null)
-                if (capturer != null) {
-                    videoCapturer = capturer
-                    surfaceHelper = SurfaceTextureHelper.create("SynloCamThread", eglBase.eglBaseContext)
-                    videoSource = f.createVideoSource(capturer.isScreencast)
-                    capturer.initialize(surfaceHelper, appContext, videoSource!!.capturerObserver)
-                    capturer.startCapture(640, 480, 24)
-                    val vTrack = f.createVideoTrack("SYNLO_VIDEO", videoSource).apply { setEnabled(true) }
-                    localVideoTrack = vTrack
-                    peerConnection?.addTrack(vTrack, listOf("SYNLO_STREAM"))
-                }
+            startLocalVideoCaptureAndAttach()
+        }
+    }
+
+    private fun startLocalVideoCaptureAndAttach() {
+        if (localVideoTrack != null) {
+            localVideoTrack?.setEnabled(!isCameraOff)
+            return
+        }
+        ensureFactory()
+        val f = factory ?: return
+        val enumerator = Camera2Enumerator(appContext)
+        val frontCam = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+            ?: enumerator.deviceNames.firstOrNull()
+        if (frontCam != null) {
+            val capturer = enumerator.createCapturer(frontCam, null)
+            if (capturer != null) {
+                videoCapturer = capturer
+                surfaceHelper = SurfaceTextureHelper.create("SynloCamThread", eglBase.eglBaseContext)
+                videoSource = f.createVideoSource(capturer.isScreencast)
+                capturer.initialize(surfaceHelper, appContext, videoSource!!.capturerObserver)
+                capturer.startCapture(640, 480, 24)
+                val vTrack = f.createVideoTrack("SYNLO_VIDEO", videoSource).apply { setEnabled(true) }
+                localVideoTrack = vTrack
+                peerConnection?.addTrack(vTrack, listOf("SYNLO_STREAM"))
+            }
+        }
+    }
+
+    fun requestVideoUpgrade() {
+        runOnMain {
+            if (phase == CallPhase.CONNECTED && !isVideoCall && !outgoingVideoUpgradePending && peerUserId.isNotBlank()) {
+                outgoingVideoUpgradePending = true
+                SynloNotificationService.sendSignal(
+                    JSONObject()
+                        .put("type", "call_video_request")
+                        .put("target_user_id", peerUserId)
+                )
+            }
+        }
+    }
+
+    fun respondToVideoUpgrade(accept: Boolean) {
+        runOnMain {
+            incomingVideoUpgradePending = false
+            val target = peerUserId
+            if (target.isBlank()) return@runOnMain
+            if (!accept) {
+                SynloNotificationService.sendSignal(
+                    JSONObject()
+                        .put("type", "call_video_decline")
+                        .put("target_user_id", target)
+                )
+                return@runOnMain
+            }
+            if (phase == CallPhase.CONNECTED) {
+                isVideoCall = true
+                isCameraOff = false
+                isPeerCameraOff = false
+                isSpeakerOn = true
+                configureAudioMode(inCall = true, speaker = true)
+                startLocalVideoCaptureAndAttach()
+                SynloNotificationService.sendSignal(
+                    JSONObject()
+                        .put("type", "call_video_accept")
+                        .put("target_user_id", target)
+                )
             }
         }
     }
@@ -812,6 +903,15 @@ class SynloCallManager(private val appContext: Context) {
     fun toggleCamera() {
         isCameraOff = !isCameraOff
         localVideoTrack?.setEnabled(!isCameraOff)
+        val target = peerUserId
+        if (target.isNotBlank()) {
+            SynloNotificationService.sendSignal(
+                JSONObject()
+                    .put("type", "webrtc_cam_state")
+                    .put("target_user_id", target)
+                    .put("camera_off", isCameraOff)
+            )
+        }
     }
 
     fun switchCamera() {
@@ -875,6 +975,9 @@ class SynloCallManager(private val appContext: Context) {
                 isMuted = false
                 isSpeakerOn = false
                 isCameraOff = false
+                isPeerCameraOff = false
+                incomingVideoUpgradePending = false
+                outgoingVideoUpgradePending = false
                 isMinimized = false
                 connectedAtMillis = 0L
                 currentDirection = "outgoing"

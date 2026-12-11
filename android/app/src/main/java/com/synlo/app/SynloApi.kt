@@ -92,7 +92,10 @@ data class ChatMessage(
     val replyToPreview: String = "",
     val audioData: String = "",
     val audioDurationMs: Long = 0L,
-    val audioWaveform: String = ""
+    val audioWaveform: String = "",
+    val videoUrl: String = "",
+    val videoThumb: String = "",
+    val videoDurationMs: Long = 0L
 )
 
 data class ActiveChatTarget(
@@ -522,6 +525,36 @@ object SynloApi {
         })
     }
 
+    fun mediaHttpClient(): OkHttpClient = client
+
+    fun absoluteMediaUrl(pathOrUrl: String): String {
+        val clean = pathOrUrl.trim()
+        return if (clean.startsWith("http://") || clean.startsWith("https://")) clean
+        else "$BASE_URL${if (clean.startsWith("/")) clean else "/$clean"}"
+    }
+
+    suspend fun uploadVideoFile(token: String, videoFile: java.io.File): String = withContext(Dispatchers.IO) {
+        val bytes = videoFile.readBytes()
+        val body = bytes.toRequestBody("video/mp4".toMediaType())
+        val req = Request.Builder()
+            .url("$BASE_URL/api/media/upload")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Content-Type", "video/mp4")
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val detail = runCatching { JSONObject(raw).optString("detail", "") }.getOrNull().orEmpty()
+                throw Exception(detail.ifBlank { "Video upload failed (${resp.code})" })
+            }
+            val obj = JSONObject(raw)
+            val url = obj.optString("media_url", "")
+            if (url.isBlank()) throw IllegalStateException("Empty media URL returned")
+            url
+        }
+    }
+
     suspend fun uriToCompressedDataUrl(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
         val original = input.use { BitmapFactory.decodeStream(it) } ?: return@withContext null
@@ -627,7 +660,10 @@ object SynloApi {
             replyToPreview = m.optString("reply_to_preview", ""),
             audioData = m.optString("audio_data", ""),
             audioDurationMs = m.optLong("audio_duration_ms", 0L),
-            audioWaveform = m.optString("audio_waveform", "")
+            audioWaveform = m.optString("audio_waveform", ""),
+            videoUrl = m.optString("video_url", ""),
+            videoThumb = m.optString("video_thumb", ""),
+            videoDurationMs = m.optLong("video_duration_ms", 0L)
         )
     }
 

@@ -42,3 +42,7 @@
 # Firebase Messaging
 -keep class com.google.firebase.** { *; }
 -dontwarn com.google.firebase.**
+
+# Media3 Transformer / Effect
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
