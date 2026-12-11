@@ -783,14 +783,16 @@ private fun SynloMobileApp(
                     android.Manifest.permission.POST_NOTIFICATIONS
                 ) != android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
-                notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                runCatching { notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
             }
             SynloNotificationService.start(context, uid, token)
             SynloApplication.syncFcmToken(context, token, uid)
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                val pubKey = SynloCrypto.getOrCreatePublicKey(context, uid)
-                if (pubKey.isNotBlank()) {
-                    SynloApi.uploadPublicKey(token, pubKey)
+            runCatching {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val pubKey = SynloCrypto.getOrCreatePublicKey(context, uid)
+                    if (pubKey.isNotBlank()) {
+                        SynloApi.uploadPublicKey(token, pubKey)
+                    }
                 }
             }
         }
@@ -1112,12 +1114,14 @@ private fun SynloMobileApp(
             }
         }
         scope.launch {
-            repository.syncDashboardToRoom(
-                dash = dash,
-                activeRoomCode = activeChat?.code,
-                readRooms = locallyReadRooms.toMap(),
-                lastReadMsgIds = lastReadMsgIds.toMap()
-            )
+            runCatching {
+                repository.syncDashboardToRoom(
+                    dash = dash,
+                    activeRoomCode = activeChat?.code,
+                    readRooms = locallyReadRooms.toMap(),
+                    lastReadMsgIds = lastReadMsgIds.toMap()
+                )
+            }
         }
     }
 
@@ -1154,19 +1158,21 @@ private fun SynloMobileApp(
         val myCurrentId = if (target.isAnon) anonId else user?.id.orEmpty()
 
         scope.launch {
-            if (target.isAnon) {
-                repository.ensureAnonConversation(target.code, target.title)
-            } else if (!target.senderId.isNullOrBlank()) {
-                val peerId = target.senderId
-                val cachedPk = repository.getConversationByPeerId(peerId)?.peerPublicKey.orEmpty()
-                if (cachedPk.isBlank() && token.isNotBlank()) {
-                    val fetchedPk = SynloApi.fetchPeerPublicKey(token, peerId)
-                    if (fetchedPk.isNotBlank()) {
-                        repository.updatePeerPublicKey(peerId, fetchedPk)
+            runCatching {
+                if (target.isAnon) {
+                    repository.ensureAnonConversation(target.code, target.title)
+                } else if (!target.senderId.isNullOrBlank()) {
+                    val peerId = target.senderId
+                    val cachedPk = repository.getConversationByPeerId(peerId)?.peerPublicKey.orEmpty()
+                    if (cachedPk.isBlank() && token.isNotBlank()) {
+                        val fetchedPk = SynloApi.fetchPeerPublicKey(token, peerId)
+                        if (fetchedPk.isNotBlank()) {
+                            repository.updatePeerPublicKey(peerId, fetchedPk)
+                        }
                     }
                 }
+                repository.markRoomRead(target.code, myCurrentId)
             }
-            repository.markRoomRead(target.code, myCurrentId)
             try {
                 val fresh = SynloApi.fetchMessages(
                     roomCode = target.code,
@@ -1490,17 +1496,20 @@ private fun SynloMobileApp(
 
     LaunchedEffect(Unit) {
         SynloSfx.init(context.applicationContext)
-        val neededPermissions = buildList {
-            add(Manifest.permission.INTERNET)
-            add(Manifest.permission.ACCESS_NETWORK_STATE)
+        val runtimePerms = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
                 add(Manifest.permission.READ_MEDIA_IMAGES)
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
+        }.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
         }.toTypedArray()
-        permissionLauncher.launch(neededPermissions)
+        if (runtimePerms.isNotEmpty()) {
+            runCatching { permissionLauncher.launch(runtimePerms) }
+        }
 
         if (token.isNotBlank()) {
             val cachedUserObj = runCatching {
@@ -3390,12 +3399,15 @@ private fun InboxScreen(
     }
 
     val filteredFriends = remember(friends, searchQuery) {
+        val uniqueFriends = friends.distinctBy { it.friendId }
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) friends
-        else friends.filter {
+        if (q.isEmpty()) uniqueFriends
+        else uniqueFriends.filter {
             it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q) || it.uid.contains(q)
         }
     }
+    val uniqueGroups = remember(groups) { groups.distinctBy { it.code } }
+    val uniqueUnseen = remember(unseen) { unseen.distinctBy { it.senderId } }
 
     if (showAddFriendDialog) {
         Dialog(onDismissRequest = { if (!addingFriend) showAddFriendDialog = false }) {
@@ -3706,72 +3718,6 @@ private fun InboxScreen(
                                         if (token.isNotBlank()) scope.launch { SynloApi.updatePrivacyMood(token, disableReadReceipts = ch) }
                                     }
                                 )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        color = BgElevated,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
-                    ) {
-                        val spSfx = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
-                        var sfxEnabled by remember { mutableStateOf(SynloSfx.isEnabled(context)) }
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    SpeakerIcon(tint = CyanNeon, size = 16.dp)
-                                    Column {
-                                        Text(
-                                            text = "Premium Sound Effects",
-                                            color = TextPrimary,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "Message chimes, call hangup/ringback, reaction pops & voice tones",
-                                            color = TextMuted,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                }
-                                Switch(
-                                    checked = sfxEnabled,
-                                    onCheckedChange = { checked ->
-                                        sfxEnabled = checked
-                                        SynloSfx.setEnabled(context, checked)
-                                        spSfx.edit().putBoolean("sfx_enabled", checked).apply()
-                                        if (checked) {
-                                            SynloSfx.play(context, SynloSfxType.MSG_RECEIVED_IN_CHAT)
-                                        }
-                                    }
-                                )
-                            }
-                            if (sfxEnabled) {
-                                OutlinedButton(
-                                    onClick = { SynloSfx.play(context, SynloSfxType.NEW_UNREAD_ALERT) },
-                                    shape = RoundedCornerShape(11.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = BgCard,
-                                        contentColor = CyanNeon
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Preview Notification Chime", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
                             }
                         }
                     }
@@ -4684,10 +4630,10 @@ private fun InboxScreen(
                 }
             }
 
-            if (groups.isNotEmpty()) {
+            if (uniqueGroups.isNotEmpty()) {
                 item(key = "groups_hdr") {
                     Text(
-                        text = "GROUPS (${groups.size})",
+                        text = "GROUPS (${uniqueGroups.size})",
                         color = TextMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -4695,7 +4641,7 @@ private fun InboxScreen(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                items(groups, key = { "grp_${it.code}" }) { g ->
+                items(uniqueGroups, key = { "grp_${it.code}" }) { g ->
                     val conv = convByRoom[g.code]
                     Surface(
                         color = BgCard,
@@ -4749,7 +4695,7 @@ private fun InboxScreen(
                 }
             }
 
-            if (unseen.isNotEmpty()) {
+            if (uniqueUnseen.isNotEmpty()) {
                 item {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -4768,7 +4714,7 @@ private fun InboxScreen(
                             shape = CircleShape
                         ) {
                             Text(
-                                text = unseen.size.toString(),
+                                text = uniqueUnseen.size.toString(),
                                 color = CyanNeon,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -4777,7 +4723,7 @@ private fun InboxScreen(
                         }
                     }
                 }
-                items(unseen, key = { it.senderId }) { req ->
+                items(uniqueUnseen, key = { it.senderId }) { req ->
                     Surface(
                         color = BgCard,
                         shape = RoundedCornerShape(18.dp),

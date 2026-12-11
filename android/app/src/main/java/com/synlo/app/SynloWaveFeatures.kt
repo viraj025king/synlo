@@ -81,10 +81,10 @@ internal fun StoriesAndNotesStrip(
     }
     val orderedPeople = remember(friends, friendStoriesByUser) {
         val storyUsers = friendStoriesByUser.keys.toList()
-        val withMoodOrStory = friends.filter {
-            it.friendId in storyUsers || it.moodText.isNotBlank()
-        }.sortedByDescending { it.friendId in storyUsers }
-        withMoodOrStory
+        friends
+            .distinctBy { it.friendId }
+            .filter { it.friendId in storyUsers || it.moodText.isNotBlank() }
+            .sortedByDescending { it.friendId in storyUsers }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -665,8 +665,9 @@ internal fun StoryViewerDialog(
                         if (current.viewers.isEmpty()) {
                             Text("No views yet", color = SynloTheme.colors.textMuted, fontSize = 12.sp)
                         } else {
+                            val uniqueViewers = remember(current.viewers) { current.viewers.distinctBy { it.viewerId } }
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(current.viewers, key = { it.viewerId }) { v ->
+                                items(uniqueViewers, key = { it.viewerId }) { v ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween

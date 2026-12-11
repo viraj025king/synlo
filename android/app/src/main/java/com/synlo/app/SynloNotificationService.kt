@@ -412,10 +412,12 @@ class SynloNotificationService : Service() {
                 putExtra(EXTRA_USER_ID, userId)
                 putExtra(EXTRA_TOKEN, token)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 
@@ -434,10 +436,12 @@ class SynloNotificationService : Service() {
                 putExtra(EXTRA_CALLER_NAME, callerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 
