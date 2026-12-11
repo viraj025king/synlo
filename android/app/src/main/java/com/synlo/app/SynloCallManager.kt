@@ -125,9 +125,14 @@ class SynloCallManager(private val appContext: Context) {
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var ringTimeoutRunnable: Runnable? = null
+    private var ringbackRunnable: Runnable? = null
     private var iceDisconnectRunnable: Runnable? = null
     private var endedResetRunnable: Runnable? = null
     private var isCleaningUp = false
+
+    init {
+        SynloSfx.init(appContext)
+    }
 
     private val callScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
@@ -350,6 +355,24 @@ class SynloCallManager(private val appContext: Context) {
             .createPeerConnectionFactory()
     }
 
+    private fun startRingback() {
+        cancelRingback()
+        val run = object : Runnable {
+            override fun run() {
+                if (phase != CallPhase.OUTGOING_RINGING) return
+                SynloSfx.play(appContext, SynloSfxType.CALL_RINGBACK, volume = 0.72f)
+                mainHandler.postDelayed(this, 2900L)
+            }
+        }
+        ringbackRunnable = run
+        mainHandler.postDelayed(run, 380L)
+    }
+
+    private fun cancelRingback() {
+        ringbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        ringbackRunnable = null
+    }
+
     private fun cancelCallNotification() {
         runCatching {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -465,6 +488,7 @@ class SynloCallManager(private val appContext: Context) {
             cleanup(saveLog = false, immediateIdle = true)
             return false
         }
+        startRingback()
         scheduleRingTimeout()
         prefetchIceServers()
         return true
@@ -588,6 +612,7 @@ class SynloCallManager(private val appContext: Context) {
 
                 "call_accept" -> {
                     if (phase == CallPhase.OUTGOING_RINGING && fromId == peerUserId) {
+                        cancelRingback()
                         cancelRingTimeout()
                         configureAudioMode(inCall = true, speaker = isSpeakerOn)
                         phase = CallPhase.CONNECTING
@@ -633,6 +658,7 @@ class SynloCallManager(private val appContext: Context) {
                 "call_video_request" -> {
                     if (fromId == peerUserId && phase == CallPhase.CONNECTED && !isVideoCall) {
                         incomingVideoUpgradePending = true
+                        SynloSfx.play(appContext, SynloSfxType.VIDEO_UPGRADE_PING)
                     }
                 }
 
@@ -754,6 +780,7 @@ class SynloCallManager(private val appContext: Context) {
                                 if (connectedAtMillis == 0L) {
                                     connectedAtMillis = System.currentTimeMillis()
                                 }
+                                SynloSfx.play(appContext, SynloSfxType.CALL_CONNECTED, volume = 0.85f)
                             }
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> scheduleIceDisconnectGrace()
@@ -928,6 +955,7 @@ class SynloCallManager(private val appContext: Context) {
             }
             isCleaningUp = true
             try {
+                cancelRingback()
                 cancelRingTimeout()
                 cancelIceDisconnectGrace()
                 cancelEndedReset()
@@ -954,6 +982,9 @@ class SynloCallManager(private val appContext: Context) {
                 }
                 stopRingtone()
                 configureAudioMode(inCall = false, speaker = false)
+                if (!immediateIdle && wasActiveOrConnecting) {
+                    SynloSfx.play(appContext, SynloSfxType.CALL_ENDED, volume = 0.9f)
+                }
                 runCatching { videoCapturer?.stopCapture() }
                 runCatching { videoCapturer?.dispose() }
                 videoCapturer = null

@@ -4,8 +4,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -50,6 +53,7 @@ class SynloNotificationService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        SynloSfx.init(applicationContext)
         ensureNotificationChannels()
     }
 
@@ -345,10 +349,18 @@ class SynloNotificationService : Service() {
             }
             val msgChannel = NotificationChannel(
                 CHANNEL_MESSAGES,
-                "Direct Messages & Calls",
+                "Direct Messages & Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 enableVibration(true)
+                val chimeUri = Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://$packageName/${R.raw.synlo_msg_chime}")
+                setSound(
+                    chimeUri,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
             }
             nm.createNotificationChannel(serviceChannel)
             nm.createNotificationChannel(msgChannel)
@@ -391,7 +403,7 @@ class SynloNotificationService : Service() {
         }
 
         const val CHANNEL_SERVICE = "synlo_bg_service"
-        const val CHANNEL_MESSAGES = "synlo_dm_alerts"
+        const val CHANNEL_MESSAGES = "synlo_dm_alerts_v2"
         const val FG_NOTIF_ID = 4041
         const val EXTRA_USER_ID = "user_id"
         const val EXTRA_TOKEN = "token"
@@ -495,9 +507,19 @@ class SynloNotificationService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val msgChannel = NotificationChannel(
                     CHANNEL_MESSAGES,
-                    "Direct Messages & Calls",
+                    "Direct Messages & Alerts",
                     NotificationManager.IMPORTANCE_HIGH
-                ).apply { enableVibration(true) }
+                ).apply {
+                    enableVibration(true)
+                    val chimeUri = Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/${R.raw.synlo_msg_chime}")
+                    setSound(
+                        chimeUri,
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                }
                 nm.createNotificationChannel(msgChannel)
             }
             val tapIntent = Intent(context, MainActivity::class.java).apply {

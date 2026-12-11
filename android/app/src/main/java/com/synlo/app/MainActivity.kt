@@ -1002,6 +1002,7 @@ private fun SynloMobileApp(
                 }
                 if (!alreadyPresent) {
                     locallyReadRooms.remove(alert.roomCode)
+                    SynloSfx.play(context, SynloSfxType.NEW_UNREAD_ALERT)
                     val synthetic = ChatMessage(
                         id = alert.messageId.ifBlank { "push_${System.currentTimeMillis()}" },
                         roomCode = alert.roomCode,
@@ -1262,7 +1263,10 @@ private fun SynloMobileApp(
                                         }
                                     } else {
                                         sendReadReceipt(socketHolder, myCurrentId)
-                                        if (messages.none { it.id == confirmedMsg.id }) messages + confirmedMsg else messages
+                                        if (messages.none { it.id == confirmedMsg.id }) {
+                                            SynloSfx.play(context, SynloSfxType.MSG_RECEIVED_IN_CHAT)
+                                            messages + confirmedMsg
+                                        } else messages
                                     }
                                     messages = updatedList
                                     preloadedChats[target.code] = updatedList
@@ -1419,6 +1423,7 @@ private fun SynloMobileApp(
     }
 
     LaunchedEffect(Unit) {
+        SynloSfx.init(context.applicationContext)
         val neededPermissions = buildList {
             add(Manifest.permission.INTERNET)
             add(Manifest.permission.ACCESS_NETWORK_STATE)
@@ -1632,11 +1637,17 @@ private fun SynloMobileApp(
                                         }.getOrDefault(false)
                                         if (!sentOk) {
                                             statusMessage = "Reconnecting — tap reaction again in a moment"
+                                        } else {
+                                            SynloSfx.play(context, SynloSfxType.REACTION_POP)
                                         }
                                     }
                                 },
                                 onSend = { text, imageData, audioData, audioDurationMs, audioWaveform, reply, videoUrl, videoThumb, videoDurationMs ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    SynloSfx.play(
+                                        context,
+                                        if (audioData.isNotBlank()) SynloSfxType.VOICE_SEND else SynloSfxType.MSG_SENT
+                                    )
                                     val nonce = UUID.randomUUID().toString()
                                     val clockNow = currentClockHHmm()
                                     val repId = reply?.id.orEmpty()
@@ -3212,88 +3223,60 @@ private fun InboxScreen(
                             .fillMaxWidth()
                             .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
                     ) {
+                        val spSfx = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
+                        var sfxEnabled by remember { mutableStateOf(SynloSfx.isEnabled(context)) }
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                PaletteIcon(tint = CyanNeon, size = 16.dp)
-                                Text(
-                                    text = "Appearance & Theme",
-                                    color = TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                text = "Switch Synlo's full interface palette anytime.",
-                                color = TextMuted,
-                                fontSize = 11.sp
-                            )
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(SynloThemes.all, key = { it.id }) { themeItem ->
-                                    val selected = themeItem.id == activeThemeId
-                                    Surface(
-                                        color = themeItem.bgCard,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .width(126.dp)
-                                            .border(
-                                                width = if (selected) 1.5.dp else 1.dp,
-                                                color = if (selected) themeItem.accentTertiary else themeItem.borderGlass,
-                                                shape = RoundedCornerShape(14.dp)
-                                            )
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .bouncyClick { onSelectTheme(themeItem.id) }
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(22.dp)
-                                                        .clip(CircleShape)
-                                                        .background(themeItem.brandGradient)
-                                                )
-                                                if (selected) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(20.dp)
-                                                            .clip(CircleShape)
-                                                            .background(themeItem.accentTertiary),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        CheckIcon(tint = themeItem.onAccent, size = 12.dp)
-                                                    }
-                                                }
-                                            }
-                                            Text(
-                                                text = themeItem.name,
-                                                color = themeItem.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = if (themeItem.isDark) "Dark" else "Daylight",
-                                                color = themeItem.textMuted,
-                                                fontSize = 10.sp
-                                            )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    SpeakerIcon(tint = CyanNeon, size = 16.dp)
+                                    Column {
+                                        Text(
+                                            text = "Premium Sound Effects",
+                                            color = TextPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Message chimes, call hangup/ringback, reaction pops & voice tones",
+                                            color = TextMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = sfxEnabled,
+                                    onCheckedChange = { checked ->
+                                        sfxEnabled = checked
+                                        SynloSfx.setEnabled(context, checked)
+                                        spSfx.edit().putBoolean("sfx_enabled", checked).apply()
+                                        if (checked) {
+                                            SynloSfx.play(context, SynloSfxType.MSG_RECEIVED_IN_CHAT)
                                         }
                                     }
+                                )
+                            }
+                            if (sfxEnabled) {
+                                OutlinedButton(
+                                    onClick = { SynloSfx.play(context, SynloSfxType.NEW_UNREAD_ALERT) },
+                                    shape = RoundedCornerShape(11.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = BgCard,
+                                        contentColor = CyanNeon
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Preview Notification Chime", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -3458,88 +3441,60 @@ private fun InboxScreen(
                             .fillMaxWidth()
                             .border(1.dp, BorderGlass, RoundedCornerShape(16.dp))
                     ) {
+                        val spSfx = remember { context.getSharedPreferences("synlo_prefs", Context.MODE_PRIVATE) }
+                        var sfxEnabled by remember { mutableStateOf(SynloSfx.isEnabled(context)) }
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                PaletteIcon(tint = CyanNeon, size = 16.dp)
-                                Text(
-                                    text = "Appearance & Theme",
-                                    color = TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                text = "Switch Synlo's full interface palette anytime.",
-                                color = TextMuted,
-                                fontSize = 11.sp
-                            )
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(SynloThemes.all, key = { it.id }) { themeItem ->
-                                    val selected = themeItem.id == activeThemeId
-                                    Surface(
-                                        color = themeItem.bgCard,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .width(126.dp)
-                                            .border(
-                                                width = if (selected) 1.5.dp else 1.dp,
-                                                color = if (selected) themeItem.accentTertiary else themeItem.borderGlass,
-                                                shape = RoundedCornerShape(14.dp)
-                                            )
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .bouncyClick { onSelectTheme(themeItem.id) }
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(22.dp)
-                                                        .clip(CircleShape)
-                                                        .background(themeItem.brandGradient)
-                                                )
-                                                if (selected) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(20.dp)
-                                                            .clip(CircleShape)
-                                                            .background(themeItem.accentTertiary),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        CheckIcon(tint = themeItem.onAccent, size = 12.dp)
-                                                    }
-                                                }
-                                            }
-                                            Text(
-                                                text = themeItem.name,
-                                                color = themeItem.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = if (themeItem.isDark) "Dark" else "Daylight",
-                                                color = themeItem.textMuted,
-                                                fontSize = 10.sp
-                                            )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    SpeakerIcon(tint = CyanNeon, size = 16.dp)
+                                    Column {
+                                        Text(
+                                            text = "Premium Sound Effects",
+                                            color = TextPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Message chimes, call hangup/ringback, reaction pops & voice tones",
+                                            color = TextMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = sfxEnabled,
+                                    onCheckedChange = { checked ->
+                                        sfxEnabled = checked
+                                        SynloSfx.setEnabled(context, checked)
+                                        spSfx.edit().putBoolean("sfx_enabled", checked).apply()
+                                        if (checked) {
+                                            SynloSfx.play(context, SynloSfxType.MSG_RECEIVED_IN_CHAT)
                                         }
                                     }
+                                )
+                            }
+                            if (sfxEnabled) {
+                                OutlinedButton(
+                                    onClick = { SynloSfx.play(context, SynloSfxType.NEW_UNREAD_ALERT) },
+                                    shape = RoundedCornerShape(11.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = BgCard,
+                                        contentColor = CyanNeon
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Preview Notification Chime", color = CyanNeon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -4611,6 +4566,9 @@ private fun ChatScreen(
                 }
             }
         } else {
+            if (!send && rec != null) {
+                SynloSfx.play(context, SynloSfxType.VOICE_CANCEL)
+            }
             if (send && elapsed < 450L) onToast("Hold or record a little longer to send a voice note")
             runCatching { file?.delete() }
         }
