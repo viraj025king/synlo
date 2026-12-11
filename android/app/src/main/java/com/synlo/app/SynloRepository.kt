@@ -181,7 +181,6 @@ class SynloRepository private constructor(private val appContext: Context) {
                 isPinned = f.isPinned,
                 isArchived = f.isArchived,
                 isMuted = f.isMuted,
-                isLocked = f.isLocked,
                 memberCount = 2,
                 pinnedMessageId = f.pinnedMessageId,
                 pinnedPreview = f.pinnedPreview,
@@ -237,7 +236,6 @@ class SynloRepository private constructor(private val appContext: Context) {
                 isPinned = existingConv?.isPinned ?: false,
                 isArchived = existingConv?.isArchived ?: false,
                 isMuted = existingConv?.isMuted ?: false,
-                isLocked = existingConv?.isLocked ?: false,
                 memberCount = g.memberCount,
                 pinnedMessageId = g.pinnedMessageId,
                 pinnedPreview = g.pinnedPreview
@@ -527,10 +525,9 @@ class SynloRepository private constructor(private val appContext: Context) {
         roomCode: String,
         isPinned: Boolean,
         isArchived: Boolean,
-        isMuted: Boolean,
-        isLocked: Boolean
+        isMuted: Boolean
     ) {
-        conversationDao.updateChatPrefs(roomCode, isPinned, isArchived, isMuted, isLocked)
+        conversationDao.updateChatPrefs(roomCode, isPinned, isArchived, isMuted)
     }
 
     suspend fun searchRoomMessages(roomCode: String, query: String): List<MessageEntity> {

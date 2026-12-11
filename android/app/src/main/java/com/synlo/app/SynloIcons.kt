@@ -748,15 +748,3 @@ fun ArchiveIcon(tint: Color = SynloTheme.colors.textSecondary, size: Dp = 15.dp)
         drawLine(tint, Offset(w * 0.38f, h * 0.56f), Offset(w * 0.62f, h * 0.56f), sw, StrokeCap.Round)
     }
 }
-
-@Composable
-fun FingerprintIcon(tint: Color = SynloTheme.colors.accentTertiary, size: Dp = 16.dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = 1.6.dp.toPx()
-        drawArc(tint, 200f, 140f, false, Offset(w * 0.16f, h * 0.14f), Size(w * 0.68f, h * 0.72f), style = Stroke(sw, cap = StrokeCap.Round))
-        drawArc(tint, 195f, 165f, false, Offset(w * 0.28f, h * 0.26f), Size(w * 0.44f, h * 0.52f), style = Stroke(sw, cap = StrokeCap.Round))
-        drawLine(tint, Offset(w * 0.50f, h * 0.42f), Offset(w * 0.50f, h * 0.84f), sw, StrokeCap.Round)
-    }
-}

@@ -531,8 +531,8 @@ class SynloNotificationService : Service() {
                 runBlocking { SynloDatabase.get(context.applicationContext).conversationDao().getByRoomCode(roomCode) }
             }.getOrNull()
             if (conv?.isMuted == true) return
-            val effectivePreview = if (conv?.isLocked == true) "New locked message" else preview
-            val avatarBmp = if (conv?.isLocked == true) null else decodeCircularAvatarBitmap(conv?.peerAvatarData)
+            val effectivePreview = preview
+            val avatarBmp = decodeCircularAvatarBitmap(conv?.peerAvatarData)
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

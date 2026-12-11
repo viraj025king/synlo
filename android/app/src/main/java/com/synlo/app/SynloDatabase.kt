@@ -38,7 +38,6 @@ data class ConversationEntity(
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val isMuted: Boolean = false,
-    val isLocked: Boolean = false,
     val memberCount: Int = 2,
     val pinnedMessageId: String = "",
     val pinnedPreview: String = "",
@@ -128,8 +127,8 @@ interface ConversationDao {
     @Query("UPDATE conversations SET pinnedMessageId = :msgId, pinnedPreview = :preview WHERE roomCode = :roomCode")
     suspend fun updatePinnedBanner(roomCode: String, msgId: String, preview: String)
 
-    @Query("UPDATE conversations SET isPinned = :isPinned, isArchived = :isArchived, isMuted = :isMuted, isLocked = :isLocked WHERE roomCode = :roomCode")
-    suspend fun updateChatPrefs(roomCode: String, isPinned: Boolean, isArchived: Boolean, isMuted: Boolean, isLocked: Boolean)
+    @Query("UPDATE conversations SET isPinned = :isPinned, isArchived = :isArchived, isMuted = :isMuted WHERE roomCode = :roomCode")
+    suspend fun updateChatPrefs(roomCode: String, isPinned: Boolean, isArchived: Boolean, isMuted: Boolean)
 
     @Query("DELETE FROM conversations")
     suspend fun clearAll()
@@ -200,7 +199,7 @@ interface MessageDao {
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SynloDatabase : RoomDatabase() {
@@ -253,6 +252,38 @@ abstract class SynloDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `conversations_new` (" +
+                        "`roomCode` TEXT NOT NULL, `peerId` TEXT NOT NULL, `peerUsername` TEXT NOT NULL, " +
+                        "`peerDisplayName` TEXT NOT NULL, `peerUid` TEXT NOT NULL, `peerBio` TEXT NOT NULL, " +
+                        "`peerAvatarData` TEXT NOT NULL, `lastMessage` TEXT NOT NULL, `lastMessageSenderId` TEXT NOT NULL, " +
+                        "`lastMessageState` TEXT NOT NULL, `lastTimestamp` INTEGER NOT NULL, `lastCreatedAtIso` TEXT NOT NULL, " +
+                        "`unreadCount` INTEGER NOT NULL, `isAnon` INTEGER NOT NULL, `isUnseen` INTEGER NOT NULL, " +
+                        "`peerPublicKey` TEXT NOT NULL, `isGroup` INTEGER NOT NULL, `isPinned` INTEGER NOT NULL, " +
+                        "`isArchived` INTEGER NOT NULL, `isMuted` INTEGER NOT NULL, `memberCount` INTEGER NOT NULL, " +
+                        "`pinnedMessageId` TEXT NOT NULL, `pinnedPreview` TEXT NOT NULL, `peerMood` TEXT NOT NULL, " +
+                        "`peerIsOnline` INTEGER NOT NULL, `peerLastSeen` TEXT NOT NULL, PRIMARY KEY(`roomCode`))"
+                )
+                db.execSQL(
+                    "INSERT INTO `conversations_new` (" +
+                        "`roomCode`,`peerId`,`peerUsername`,`peerDisplayName`,`peerUid`,`peerBio`,`peerAvatarData`," +
+                        "`lastMessage`,`lastMessageSenderId`,`lastMessageState`,`lastTimestamp`,`lastCreatedAtIso`," +
+                        "`unreadCount`,`isAnon`,`isUnseen`,`peerPublicKey`,`isGroup`,`isPinned`,`isArchived`,`isMuted`," +
+                        "`memberCount`,`pinnedMessageId`,`pinnedPreview`,`peerMood`,`peerIsOnline`,`peerLastSeen`" +
+                        ") SELECT " +
+                        "`roomCode`,`peerId`,`peerUsername`,`peerDisplayName`,`peerUid`,`peerBio`,`peerAvatarData`," +
+                        "`lastMessage`,`lastMessageSenderId`,`lastMessageState`,`lastTimestamp`,`lastCreatedAtIso`," +
+                        "`unreadCount`,`isAnon`,`isUnseen`,`peerPublicKey`,`isGroup`,`isPinned`,`isArchived`,`isMuted`," +
+                        "`memberCount`,`pinnedMessageId`,`pinnedPreview`,`peerMood`,`peerIsOnline`,`peerLastSeen` " +
+                        "FROM `conversations`"
+                )
+                db.execSQL("DROP TABLE `conversations`")
+                db.execSQL("ALTER TABLE `conversations_new` RENAME TO `conversations`")
+            }
+        }
+
         fun get(context: Context): SynloDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -260,7 +291,7 @@ abstract class SynloDatabase : RoomDatabase() {
                     SynloDatabase::class.java,
                     "synlo_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

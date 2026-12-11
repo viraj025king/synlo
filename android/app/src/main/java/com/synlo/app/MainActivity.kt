@@ -156,7 +156,7 @@ private data class NotificationNavTarget(
     val seq: Long = 0L
 )
 
-class MainActivity : androidx.fragment.app.FragmentActivity() {
+class MainActivity : ComponentActivity() {
     private var navTrigger by mutableStateOf<NotificationNavTarget?>(null)
 
     private fun parseNotificationIntent(intent: Intent?) {
@@ -1669,10 +1669,10 @@ private fun SynloMobileApp(
                                 onToast = { statusMessage = it },
                                 onTargetUpdated = { activeChat = it },
                                 onGroupUpdated = { groups = it },
-                                onToggleFriendPrefs = { fId, pin, arch, mute, lock ->
+                                onToggleFriendPrefs = { fId, pin, arch, mute ->
                                     if (token.isNotBlank()) {
                                         scope.launch {
-                                            val res = SynloApi.updateFriendChatPrefs(token, fId, pin, arch, mute, lock)
+                                            val res = SynloApi.updateFriendChatPrefs(token, fId, pin, arch, mute)
                                             if (res.isSuccess) {
                                                 runCatching {
                                                     val dash = SynloApi.preloadDashboardData(token)
@@ -1684,8 +1684,7 @@ private fun SynloMobileApp(
                                                     activeChat = cur.copy(
                                                         isPinned = pin ?: cur.isPinned,
                                                         isArchived = arch ?: cur.isArchived,
-                                                        isMuted = mute ?: cur.isMuted,
-                                                        isLocked = lock ?: cur.isLocked
+                                                        isMuted = mute ?: cur.isMuted
                                                     )
                                                 }
                                             } else {
@@ -2090,10 +2089,10 @@ private fun SynloMobileApp(
                                 onStoriesUpdated = { stories = it },
                                 onGroupsUpdated = { groups = it },
                                 onUserUpdated = { user = it },
-                                onToggleFriendPrefs = { fId, pin, arch, mute, lock ->
+                                onToggleFriendPrefs = { fId, pin, arch, mute ->
                                     if (token.isNotBlank()) {
                                         scope.launch {
-                                            val res = SynloApi.updateFriendChatPrefs(token, fId, pin, arch, mute, lock)
+                                            val res = SynloApi.updateFriendChatPrefs(token, fId, pin, arch, mute)
                                             if (res.isSuccess) {
                                                 runCatching {
                                                     val dash = SynloApi.preloadDashboardData(token)
@@ -2172,7 +2171,6 @@ private fun SynloMobileApp(
                                             isMuted = f.isMuted,
                                             isPinned = f.isPinned,
                                             isArchived = f.isArchived,
-                                            isLocked = f.isLocked,
                                             peerBio = f.bio,
                                             peerUid = f.uid
                                         )
@@ -3190,7 +3188,7 @@ private fun InboxScreen(
     onStoriesUpdated: (List<StoryItem>) -> Unit = {},
     onGroupsUpdated: (List<GroupItem>) -> Unit = {},
     onUserUpdated: (UserProfile) -> Unit = {},
-    onToggleFriendPrefs: (friendId: String, pin: Boolean?, arch: Boolean?, mute: Boolean?, lock: Boolean?) -> Unit = { _, _, _, _, _ -> },
+    onToggleFriendPrefs: (friendId: String, pin: Boolean?, arch: Boolean?, mute: Boolean?) -> Unit = { _, _, _, _ -> },
     onReplyStory: (userId: String, username: String, replyText: String) -> Unit = { _, _, _ -> },
     availableUpdate: AppUpdateInfo? = null,
     checkingUpdate: Boolean = false,
@@ -3224,7 +3222,6 @@ private fun InboxScreen(
     var showMoodDialog by remember { mutableStateOf(false) }
     var activeStoryUserId by remember { mutableStateOf<String?>(null) }
     var showArchived by remember { mutableStateOf(false) }
-    var vaultUnlocked by remember { mutableStateOf(false) }
     var selectedFriendActions by remember { mutableStateOf<FriendItem?>(null) }
     var friendInput by remember { mutableStateOf("") }
     var anonCodeInput by remember { mutableStateOf("") }
@@ -3329,7 +3326,7 @@ private fun InboxScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            onToggleFriendPrefs(selFriendMenu.friendId, !selFriendMenu.isPinned, null, null, null)
+                            onToggleFriendPrefs(selFriendMenu.friendId, !selFriendMenu.isPinned, null, null)
                             selectedFriendActions = null
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -3341,7 +3338,7 @@ private fun InboxScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            onToggleFriendPrefs(selFriendMenu.friendId, null, null, !selFriendMenu.isMuted, null)
+                            onToggleFriendPrefs(selFriendMenu.friendId, null, null, !selFriendMenu.isMuted)
                             selectedFriendActions = null
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -3353,7 +3350,7 @@ private fun InboxScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            onToggleFriendPrefs(selFriendMenu.friendId, null, !selFriendMenu.isArchived, null, null)
+                            onToggleFriendPrefs(selFriendMenu.friendId, null, !selFriendMenu.isArchived, null)
                             selectedFriendActions = null
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -3362,33 +3359,6 @@ private fun InboxScreen(
                         ArchiveIcon(tint = CyanNeon, size = 15.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(if (selFriendMenu.isArchived) "Unarchive Chat" else "Archive Chat", color = TextPrimary)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val act = context as? androidx.fragment.app.FragmentActivity
-                            val nextLock = !selFriendMenu.isLocked
-                            if (act != null) {
-                                SynloVaultHelper.authenticateVault(
-                                    activity = act,
-                                    title = if (nextLock) "Lock @${selFriendMenu.username}" else "Unlock @${selFriendMenu.username}",
-                                    subtitle = "Confirm biometrics or PIN",
-                                    onSuccess = {
-                                        onToggleFriendPrefs(selFriendMenu.friendId, null, null, null, nextLock)
-                                        onToast(if (nextLock) "Moved to Locked Vault" else "Unlocked chat")
-                                    },
-                                    onError = { onToast(it) }
-                                )
-                            } else {
-                                onToggleFriendPrefs(selFriendMenu.friendId, null, null, null, nextLock)
-                            }
-                            selectedFriendActions = null
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        FingerprintIcon(tint = CyanNeon, size = 15.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (selFriendMenu.isLocked) "Unlock from Vault" else "Lock in Privacy Vault", color = TextPrimary)
                     }
                 }
             },
@@ -4273,14 +4243,11 @@ private fun InboxScreen(
                 .thenByDescending { preloadedChats[it.dmRoomCode]?.lastOrNull()?.createdAt.orEmpty() }
         )
     }
-    val lockedFriends = remember(sortedFriends, convByRoom) {
-        sortedFriends.filter { it.isLocked || (convByRoom[it.dmRoomCode]?.isLocked == true) }
-    }
     val archivedFriends = remember(sortedFriends, convByRoom) {
-        sortedFriends.filter { (it.isArchived || (convByRoom[it.dmRoomCode]?.isArchived == true)) && !(it.isLocked || (convByRoom[it.dmRoomCode]?.isLocked == true)) }
+        sortedFriends.filter { it.isArchived || (convByRoom[it.dmRoomCode]?.isArchived == true) }
     }
     val regularFriends = remember(sortedFriends, convByRoom) {
-        sortedFriends.filter { !(it.isArchived || (convByRoom[it.dmRoomCode]?.isArchived == true)) && !(it.isLocked || (convByRoom[it.dmRoomCode]?.isLocked == true)) }
+        sortedFriends.filter { !(it.isArchived || (convByRoom[it.dmRoomCode]?.isArchived == true)) }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -4550,83 +4517,6 @@ private fun InboxScreen(
                         onOpenStoryUser = { uid -> activeStoryUserId = uid },
                         onOpenMoodPicker = { showMoodDialog = true }
                     )
-                }
-            }
-
-            if (lockedFriends.isNotEmpty() && searchQuery.isEmpty()) {
-                item(key = "locked_vault_header") {
-                    Surface(
-                        color = BgCard,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, BorderGlow.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                            .bouncyClick {
-                                if (vaultUnlocked) {
-                                    vaultUnlocked = false
-                                } else {
-                                    val act = context as? androidx.fragment.app.FragmentActivity
-                                    if (act != null) {
-                                        SynloVaultHelper.authenticateVault(
-                                            activity = act,
-                                            title = "Locked Chats Vault",
-                                            subtitle = "Verify biometrics or PIN to reveal ${lockedFriends.size} chats",
-                                            onSuccess = { vaultUnlocked = true },
-                                            onError = { onToast(it) }
-                                        )
-                                    } else {
-                                        vaultUnlocked = true
-                                    }
-                                }
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                FingerprintIcon(tint = CyanNeon, size = 18.dp)
-                                Text(
-                                    text = if (vaultUnlocked) "Locked Chats (${lockedFriends.size}) • Tap to hide" else "Locked Chats (${lockedFriends.size})",
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(if (vaultUnlocked) "HIDE" else "UNLOCK", color = CyanNeon, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                if (vaultUnlocked) {
-                    items(lockedFriends, key = { "vault_${it.friendId}" }) { f ->
-                        Surface(
-                            color = BgElevated,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, BorderGlow, RoundedCornerShape(16.dp))
-                                .clip(RoundedCornerShape(16.dp))
-                                .bouncyClick { onOpenFriend(f) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    SynloAvatar(f.avatarData, f.username, f.displayName.firstOrNull()?.uppercase() ?: "S", 38, 12, 15)
-                                    Column {
-                                        Text(f.displayName, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Text("Locked • Hold to manage", color = CyanNeon, fontSize = 11.sp)
-                                    }
-                                }
-                                TextButton(onClick = { selectedFriendActions = f }) {
-                                    Text("Manage", color = CyanNeon, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -5142,7 +5032,7 @@ private fun ChatScreen(
     onToast: (String) -> Unit,
     onTargetUpdated: (ActiveChatTarget) -> Unit = {},
     onGroupUpdated: (List<GroupItem>) -> Unit = {},
-    onToggleFriendPrefs: (friendId: String, pin: Boolean?, arch: Boolean?, mute: Boolean?, lock: Boolean?) -> Unit = { _, _, _, _, _ -> },
+    onToggleFriendPrefs: (friendId: String, pin: Boolean?, arch: Boolean?, mute: Boolean?) -> Unit = { _, _, _, _ -> },
     onForwardToRoom: (roomCode: String, title: String, msg: ChatMessage) -> Unit = { _, _, _ -> },
     onDeleteMessage: (ChatMessage, String) -> Unit = { _, _ -> },
     onReactMessage: (ChatMessage, String) -> Unit = { _, _ -> },
@@ -5832,25 +5722,10 @@ private fun ChatScreen(
             groups = groups,
             sharedMediaMessages = sharedMediaList,
             onDismiss = { showProfileHubDialog = false },
-            onToggleChatPref = { pin, arch, mute, lock ->
+            onToggleChatPref = { pin, arch, mute ->
                 val fId = target.senderId
                 if (!fId.isNullOrBlank()) {
-                    if (lock != null) {
-                        val act = context as? androidx.fragment.app.FragmentActivity
-                        if (act != null) {
-                            SynloVaultHelper.authenticateVault(
-                                activity = act,
-                                title = if (lock) "Lock Chat" else "Unlock Chat",
-                                subtitle = "Verify biometrics or PIN",
-                                onSuccess = { onToggleFriendPrefs(fId, pin, arch, mute, lock) },
-                                onError = { onToast(it) }
-                            )
-                        } else {
-                            onToggleFriendPrefs(fId, pin, arch, mute, lock)
-                        }
-                    } else {
-                        onToggleFriendPrefs(fId, pin, arch, mute, lock)
-                    }
+                    onToggleFriendPrefs(fId, pin, arch, mute)
                 }
             },
             onGroupUpdated = onGroupUpdated,

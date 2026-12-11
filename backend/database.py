@@ -389,7 +389,6 @@ def init_db():
         conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_pinned INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_archived INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_muted INTEGER DEFAULT 0")
-        conn.execute("ALTER TABLE friends ADD COLUMN IF NOT EXISTS is_locked INTEGER DEFAULT 0")
         conn.execute("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS pinned_message_id TEXT DEFAULT ''")
         conn.execute("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS pinned_preview TEXT DEFAULT ''")
         conn.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for TEXT DEFAULT ''")
@@ -439,8 +438,6 @@ def init_db():
             conn.execute("ALTER TABLE friends ADD COLUMN is_archived INTEGER DEFAULT 0")
         if "is_muted" not in fr_cols:
             conn.execute("ALTER TABLE friends ADD COLUMN is_muted INTEGER DEFAULT 0")
-        if "is_locked" not in fr_cols:
-            conn.execute("ALTER TABLE friends ADD COLUMN is_locked INTEGER DEFAULT 0")
         rm_cols = {row[1] for row in conn.execute("PRAGMA table_info(rooms)").fetchall()}
         if "pinned_message_id" not in rm_cols:
             conn.execute("ALTER TABLE rooms ADD COLUMN pinned_message_id TEXT DEFAULT ''")
@@ -973,7 +970,6 @@ def get_friends(user_id: str):
                COALESCE(f.is_pinned, 0) AS is_pinned,
                COALESCE(f.is_archived, 0) AS is_archived,
                COALESCE(f.is_muted, 0) AS is_muted,
-               COALESCE(f.is_locked, 0) AS is_locked,
                COALESCE(r.pinned_message_id, '') AS pinned_message_id,
                COALESCE(r.pinned_preview, '') AS pinned_preview
         FROM friends f
@@ -1799,7 +1795,6 @@ def update_friend_chat_prefs(
     is_pinned: bool | None = None,
     is_archived: bool | None = None,
     is_muted: bool | None = None,
-    is_locked: bool | None = None,
 ):
     uid = (user_id or "").strip()
     fid = (friend_id or "").strip()
@@ -1808,7 +1803,7 @@ def update_friend_chat_prefs(
     conn = _DB()
     try:
         conn.execute(
-            "SELECT COALESCE(is_pinned, 0) AS is_pinned, COALESCE(is_archived, 0) AS is_archived, COALESCE(is_muted, 0) AS is_muted, COALESCE(is_locked, 0) AS is_locked FROM friends WHERE user_id = ? AND friend_user_id = ?",
+            "SELECT COALESCE(is_pinned, 0) AS is_pinned, COALESCE(is_archived, 0) AS is_archived, COALESCE(is_muted, 0) AS is_muted FROM friends WHERE user_id = ? AND friend_user_id = ?",
             (uid, fid),
         )
         row = conn.cur.fetchone()
@@ -1822,13 +1817,12 @@ def update_friend_chat_prefs(
                 return None, "You can pin up to 3 favorite chats"
         arch_v = (1 if is_archived else 0) if is_archived is not None else row["is_archived"]
         mute_v = (1 if is_muted else 0) if is_muted is not None else row["is_muted"]
-        lock_v = (1 if is_locked else 0) if is_locked is not None else row["is_locked"]
         conn.execute(
-            "UPDATE friends SET is_pinned = ?, is_archived = ?, is_muted = ?, is_locked = ? WHERE user_id = ? AND friend_user_id = ?",
-            (pin_v, arch_v, mute_v, lock_v, uid, fid),
+            "UPDATE friends SET is_pinned = ?, is_archived = ?, is_muted = ? WHERE user_id = ? AND friend_user_id = ?",
+            (pin_v, arch_v, mute_v, uid, fid),
         )
         conn.commit()
-        return {"is_pinned": pin_v, "is_archived": arch_v, "is_muted": mute_v, "is_locked": lock_v}, None
+        return {"is_pinned": pin_v, "is_archived": arch_v, "is_muted": mute_v}, None
     finally:
         conn.close()
 

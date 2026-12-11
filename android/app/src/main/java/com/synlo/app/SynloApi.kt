@@ -64,7 +64,6 @@ data class FriendItem(
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val isMuted: Boolean = false,
-    val isLocked: Boolean = false,
     val pinnedMessageId: String = "",
     val pinnedPreview: String = ""
 )
@@ -193,7 +192,6 @@ data class ActiveChatTarget(
     val isMuted: Boolean = false,
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
-    val isLocked: Boolean = false,
     val peerBio: String = "",
     val peerUid: String = ""
 )
@@ -573,14 +571,12 @@ object SynloApi {
         friendId: String,
         isPinned: Boolean? = null,
         isArchived: Boolean? = null,
-        isMuted: Boolean? = null,
-        isLocked: Boolean? = null
+        isMuted: Boolean? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val payload = JSONObject()
         if (isPinned != null) payload.put("is_pinned", isPinned)
         if (isArchived != null) payload.put("is_archived", isArchived)
         if (isMuted != null) payload.put("is_muted", isMuted)
-        if (isLocked != null) payload.put("is_locked", isLocked)
         val req = Request.Builder()
             .url("$BASE_URL/api/friends/$friendId/chat-prefs")
             .addHeader("Authorization", "Bearer $token")
@@ -1025,7 +1021,6 @@ object SynloApi {
                 isPinned = item.optInt("is_pinned", 0) == 1 || item.optBoolean("is_pinned", false),
                 isArchived = item.optInt("is_archived", 0) == 1 || item.optBoolean("is_archived", false),
                 isMuted = item.optInt("is_muted", 0) == 1 || item.optBoolean("is_muted", false),
-                isLocked = item.optInt("is_locked", 0) == 1 || item.optBoolean("is_locked", false),
                 pinnedMessageId = item.optString("pinned_message_id", ""),
                 pinnedPreview = item.optString("pinned_preview", "")
             )

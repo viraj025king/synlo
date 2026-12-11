@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -45,6 +48,29 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+internal fun generateQrBitmap(
+    content: String,
+    sizePx: Int = 512,
+    foregroundArgb: Int = 0xFF0F172A.toInt(),
+    backgroundArgb: Int = 0xFFFFFFFF.toInt()
+): android.graphics.Bitmap? {
+    if (content.isBlank()) return null
+    return runCatching {
+        val hints = mapOf(EncodeHintType.MARGIN to 1)
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val pixels = IntArray(sizePx * sizePx)
+        for (y in 0 until sizePx) {
+            val offset = y * sizePx
+            for (x in 0 until sizePx) {
+                pixels[offset + x] = if (matrix.get(x, y)) foregroundArgb else backgroundArgb
+            }
+        }
+        android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+        }
+    }.getOrNull()
+}
 
 internal fun formatLastSeenLabel(isOnline: Boolean, rawIso: String): String {
     if (isOnline) return "Online"
@@ -696,7 +722,7 @@ internal fun SynloQrCardDialog(
         "synlo://add?u=${user.username}&uid=${user.uid}"
     }
     val qrBitmap = remember(qrPayload) {
-        SynloVaultHelper.generateQrBitmap(qrPayload, 512)
+        generateQrBitmap(qrPayload, 512)
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -1178,7 +1204,7 @@ internal fun ContactProfileHubDialog(
     groups: List<GroupItem>,
     sharedMediaMessages: List<MessageEntity>,
     onDismiss: () -> Unit,
-    onToggleChatPref: (isPinned: Boolean?, isArchived: Boolean?, isMuted: Boolean?, isLocked: Boolean?) -> Unit,
+    onToggleChatPref: (isPinned: Boolean?, isArchived: Boolean?, isMuted: Boolean?) -> Unit,
     onGroupUpdated: (List<GroupItem>) -> Unit,
     onOpenImage: (String) -> Unit,
     onOpenVideo: (String) -> Unit,
@@ -1272,10 +1298,9 @@ internal fun ContactProfileHubDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val actionChips = listOf(
-                            Triple(if (target.isPinned) "Pinned" else "Pin", target.isPinned) { onToggleChatPref(!target.isPinned, null, null, null) },
-                            Triple(if (target.isMuted) "Muted" else "Mute", target.isMuted) { onToggleChatPref(null, null, !target.isMuted, null) },
-                            Triple(if (target.isArchived) "Unarchive" else "Archive", target.isArchived) { onToggleChatPref(null, !target.isArchived, null, null) },
-                            Triple(if (target.isLocked) "Locked" else "Lock", target.isLocked) { onToggleChatPref(null, null, null, !target.isLocked) }
+                            Triple(if (target.isPinned) "Pinned" else "Pin", target.isPinned) { onToggleChatPref(!target.isPinned, null, null) },
+                            Triple(if (target.isMuted) "Muted" else "Mute", target.isMuted) { onToggleChatPref(null, null, !target.isMuted) },
+                            Triple(if (target.isArchived) "Unarchive" else "Archive", target.isArchived) { onToggleChatPref(null, !target.isArchived, null) }
                         )
                         actionChips.forEach { (label, active, onClickChip) ->
                             Surface(

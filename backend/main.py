@@ -91,7 +91,6 @@ class FriendChatPrefsRequest(BaseModel):
     is_pinned: Optional[bool] = None
     is_archived: Optional[bool] = None
     is_muted: Optional[bool] = None
-    is_locked: Optional[bool] = None
 
 
 class EditMessageRequest(BaseModel):
@@ -417,7 +416,6 @@ def update_friend_chat_prefs_endpoint(
         is_pinned=req.is_pinned,
         is_archived=req.is_archived,
         is_muted=req.is_muted,
-        is_locked=req.is_locked,
     )
     if err:
         raise HTTPException(status_code=400, detail=err)
